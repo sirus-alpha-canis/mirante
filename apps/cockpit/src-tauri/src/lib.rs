@@ -178,7 +178,9 @@ async fn shell_attach_open(
 /// (`device.stream_start`, never in the allowlist; its port and token stay in the bridge)
 /// and sends each JPEG frame raw into `on_frame`, to be acked (`device_frame_ack`), then one
 /// JSON `{"type":"end","why"}` if the stream ends by itself. Pausing is closing: a hidden
-/// tab closes its stream and the daemon keeps serve-sim for its grace period.
+/// tab closes its stream and the daemon keeps serve-sim for its grace period. A page that
+/// reloads loses its streams (closed on page load; a failed send or 10 s without an ack ends
+/// one too).
 #[tauri::command]
 async fn device_stream_open(
     app: AppHandle,
@@ -194,9 +196,8 @@ async fn device_stream_open(
                 &c.socket,
                 &udid,
                 task,
-                move |jpeg| {
-                    let _ = out.send(output_msg(jpeg));
-                },
+                // A failed send (the page reloaded, its channel is gone) ends the stream.
+                move |jpeg| out.send(output_msg(jpeg)).map_err(|e| e.to_string()),
                 move |why| {
                     let _ = on_frame.send(device_end_msg(&why));
                 },
@@ -464,6 +465,13 @@ pub fn run() {
             let window = WebviewWindowBuilder::from_config(app.handle(), &config)?
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .on_page_load(move |w, p| {
+                    // A reload (or an HMR full reload) drops the old page's channels: its
+                    // device streams end now rather than at the bridge's ack timeout.
+                    if p.event() == PageLoadEvent::Started {
+                        if let Some(c) = w.try_state::<Cockpit>() {
+                            c.devices.close_all_detached();
+                        }
+                    }
                     if p.event() == PageLoadEvent::Finished && !on_load.swap(true, Ordering::SeqCst) {
                         let _ = w.show();
                     }

@@ -40,6 +40,9 @@ pub const MAX_INFLIGHT: usize = 2;
 pub const MIN_GAP: Duration = Duration::from_millis(33);
 /// Longest `text` input, in bytes.
 pub const MAX_TEXT: usize = 1024;
+/// Frames in flight and no ack for this long: the frontend is gone (a reload, a crash),
+/// so the stream ends and lets go of the daemon's.
+pub const ACK_TIMEOUT: Duration = Duration::from_secs(10);
 /// Connecting to serve-sim.
 const CONNECT: Duration = Duration::from_secs(3);
 /// A control frame serve-sim sends us that is larger than this ends the socket.
@@ -79,12 +82,15 @@ pub struct Mjpeg {
     buf: Vec<u8>,
     /// The body length of the part being read.
     body: Option<usize>,
+    /// How much of `buf` (a part's head, from its delimiter) was already searched for the
+    /// head's end: a head arriving in small reads is not searched again from its start.
+    scanned: usize,
 }
 
 impl Mjpeg {
     pub fn new(boundary: &str) -> Mjpeg {
         let b = boundary.trim_start_matches("--");
-        Mjpeg { delim: format!("--{b}").into_bytes(), buf: Vec::new(), body: None }
+        Mjpeg { delim: format!("--{b}").into_bytes(), buf: Vec::new(), body: None, scanned: 0 }
     }
 
     /// Feeds bytes; returns the complete frames in them.
@@ -104,15 +110,21 @@ impl Mjpeg {
                 // Nothing but the tail that may begin a delimiter is worth keeping.
                 let keep = self.delim.len().min(self.buf.len());
                 self.buf.drain(..self.buf.len() - keep);
+                self.scanned = 0;
                 return Ok(out);
             };
-            let Some(end) = find(&self.buf[at..], b"\r\n\r\n") else {
+            // A head left incomplete starts `buf` (`at` is 0): search on from where the
+            // last search stopped (less the 3 bytes a split `\r\n\r\n` may straddle).
+            let from = if at == 0 { self.scanned.saturating_sub(3) } else { 0 };
+            let Some(end) = find(&self.buf[at + from..], b"\r\n\r\n").map(|e| e + from) else {
                 if self.buf.len() - at > MAX_HEADERS {
                     return Err(StreamError::Headers);
                 }
                 self.buf.drain(..at);
+                self.scanned = self.buf.len();
                 return Ok(out);
             };
+            self.scanned = 0;
             if end > MAX_HEADERS {
                 return Err(StreamError::Headers);
             }
@@ -599,7 +611,7 @@ impl Control {
         let pong = Arc::clone(&w);
         std::thread::spawn(move || {
             let mut r = s;
-            while let Some((op, payload)) = read_ws(&mut r) {
+            while let Some((op, payload)) = read_ws(&mut r, true) {
                 match op {
                     0x8 => break,
                     0x9 => {
@@ -631,12 +643,17 @@ impl Control {
     }
 }
 
-/// One server frame (opcode, payload); `None` at the end or past [`MAX_WS_IN`].
-fn read_ws(r: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
+/// One frame (opcode, payload); `None` at the end, past [`MAX_WS_IN`], or masked the
+/// wrong way: a server's frames are never masked, a client's always are (RFC 6455 §5.1;
+/// `from_server` says which side `r` reads).
+fn read_ws(r: &mut impl Read, from_server: bool) -> Option<(u8, Vec<u8>)> {
     let mut h = [0u8; 2];
     r.read_exact(&mut h).ok()?;
     let op = h[0] & 0x0F;
     let masked = h[1] & 0x80 != 0;
+    if masked == from_server {
+        return None;
+    }
     let mut n = u64::from(h[1] & 0x7F);
     if n == 126 {
         let mut b = [0u8; 2];
@@ -668,22 +685,44 @@ fn read_ws(r: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
 // Streams
 
 /// The latest frame and the frontend's window, shared by the reader, the sender and acks.
-#[derive(Default)]
 pub struct Slot {
     state: Mutex<SlotState>,
     ready: Condvar,
+    /// Frames in flight with no ack for this long end the stream ([`ACK_TIMEOUT`]).
+    ack_timeout: Duration,
 }
 
-#[derive(Default)]
 struct SlotState {
     frame: Option<Vec<u8>>,
     inflight: usize,
+    /// The last hand-over or ack.
+    progress: Instant,
     /// Frames replaced before they were handed over.
     dropped: u64,
     ended: Option<String>,
 }
 
+impl Default for Slot {
+    fn default() -> Self {
+        Slot::new(ACK_TIMEOUT)
+    }
+}
+
 impl Slot {
+    pub fn new(ack_timeout: Duration) -> Slot {
+        Slot {
+            state: Mutex::new(SlotState {
+                frame: None,
+                inflight: 0,
+                progress: Instant::now(),
+                dropped: 0,
+                ended: None,
+            }),
+            ready: Condvar::new(),
+            ack_timeout,
+        }
+    }
+
     /// A new frame replaces one not handed over yet.
     pub fn put(&self, f: Vec<u8>) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -702,10 +741,12 @@ impl Slot {
     pub fn ack(&self) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         s.inflight = s.inflight.saturating_sub(1);
+        s.progress = Instant::now();
         self.ready.notify_all();
     }
 
-    /// The next frame to hand over (counted in flight), or why the stream ended.
+    /// The next frame to hand over (counted in flight), or why the stream ended: frames in
+    /// flight and no ack for the slot's ack timeout end it too.
     pub fn take(&self) -> Result<Vec<u8>, String> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -715,10 +756,21 @@ impl Slot {
             if s.inflight < MAX_INFLIGHT {
                 if let Some(f) = s.frame.take() {
                     s.inflight += 1;
+                    s.progress = Instant::now();
                     return Ok(f);
                 }
             }
-            s = self.ready.wait(s).unwrap_or_else(|e| e.into_inner());
+            if s.inflight == 0 {
+                s = self.ready.wait(s).unwrap_or_else(|e| e.into_inner());
+                continue;
+            }
+            let waited = s.progress.elapsed();
+            if waited >= self.ack_timeout {
+                let why = format!("the frontend acked no frame for {:?}", self.ack_timeout);
+                s.ended = Some(why.clone());
+                return Err(why);
+            }
+            s = self.ready.wait_timeout(s, self.ack_timeout - waited).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 
@@ -839,22 +891,35 @@ fn pump(mut s: TcpStream, slot: &Slot) -> String {
 }
 
 /// The open device streams, by id.
-#[derive(Default)]
 pub struct Devices {
     map: Arc<Mutex<HashMap<u32, Arc<Session>>>>,
     next: AtomicU32,
+    ack_timeout: Duration,
+}
+
+impl Default for Devices {
+    fn default() -> Self {
+        Devices::with_ack_timeout(ACK_TIMEOUT)
+    }
 }
 
 impl Devices {
+    /// Streams that end when frames go unacked for `ack_timeout` (tests shorten it).
+    pub fn with_ack_timeout(ack_timeout: Duration) -> Devices {
+        Devices { map: Arc::default(), next: AtomicU32::new(0), ack_timeout }
+    }
+
     /// Starts (or shares) the device's serve-sim through the daemon and streams its frames
     /// into `on_frame` (JPEG bytes), each to be acked ([`Devices::ack`]); `on_end` runs once
-    /// with why it ended (not after [`Devices::close`]).
+    /// with why it ended (not after [`Devices::close`]). The stream ends by itself when
+    /// `on_frame` fails (the frontend's channel is gone) or frames go unacked for the ack
+    /// timeout ([`ACK_TIMEOUT`]); either way it lets go of the daemon's stream.
     pub fn open(
         &self,
         socket: &Path,
         udid: &str,
         task: Option<String>,
-        on_frame: impl FnMut(Vec<u8>) + Send + 'static,
+        on_frame: impl FnMut(Vec<u8>) -> Result<(), String> + Send + 'static,
         on_end: impl FnOnce(String) + Send + 'static,
     ) -> Result<u32, BridgeError> {
         let grant: DeviceStreamGrant =
@@ -873,8 +938,15 @@ impl Devices {
                 return Err(BridgeError::Protocol { message });
             }
         };
-        let reader = conn.try_clone().map_err(|e| BridgeError::Protocol { message: e.to_string() })?;
-        let slot = Arc::new(Slot::default());
+        let reader = match conn.try_clone() {
+            Ok(r) => r,
+            Err(e) => {
+                let _ = conn.shutdown(Shutdown::Both);
+                stop(&grant);
+                return Err(BridgeError::Protocol { message: e.to_string() });
+            }
+        };
+        let slot = Arc::new(Slot::new(self.ack_timeout));
         let id = self.next.fetch_add(1, Ordering::SeqCst) + 1;
         let session = Arc::new(Session {
             socket: socket.to_path_buf(),
@@ -904,7 +976,9 @@ impl Devices {
                 match me.slot.take() {
                     Ok(f) => {
                         last = Some(Instant::now());
-                        on_frame(f);
+                        if let Err(e) = on_frame(f) {
+                            me.slot.end(format!("the frontend is gone: {e}"));
+                        }
                     }
                     Err(why) => break why,
                 }
@@ -941,11 +1015,23 @@ impl Devices {
     }
 
     pub fn close_all(&self) {
-        let all: Vec<Arc<Session>> =
-            self.map.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, s)| s).collect();
-        for s in all {
+        for s in self.take_all() {
             s.stop();
         }
+    }
+
+    /// [`Devices::close_all`] without waiting: the streams leave the map now (a stream
+    /// opened afterwards is not touched), the daemon hears of it from another thread. For
+    /// callers that must not block (a page load, on the main thread).
+    pub fn close_all_detached(&self) {
+        let all = self.take_all();
+        if !all.is_empty() {
+            std::thread::spawn(move || all.iter().for_each(|s| s.stop()));
+        }
+    }
+
+    fn take_all(&self) -> Vec<Arc<Session>> {
+        self.map.lock().unwrap_or_else(|e| e.into_inner()).drain().map(|(_, s)| s).collect()
     }
 
     fn get(&self, id: u32) -> Option<Arc<Session>> {
@@ -1051,6 +1137,66 @@ mod tests {
         }
         assert_eq!(out, body);
         assert!(Dechunk::default().push(b"zz\r\n").is_err());
+    }
+
+    #[test]
+    fn a_head_in_small_reads_is_searched_once() {
+        // A part's head arriving a byte at a time: each push searches on from where the last
+        // one stopped, and the frame still comes out whole.
+        let p = part(&[0xFF, 0xD8, 1, 2, 0xFF, 0xD9]);
+        let head_end = find(&p, b"\r\n\r\n").unwrap();
+        let mut m = Mjpeg::new("frame");
+        let mut frames = Vec::new();
+        for (i, b) in p.iter().enumerate() {
+            frames.extend(m.push(std::slice::from_ref(b)).unwrap());
+            // Once the delimiter is in, until the head's end.
+            if i + 1 >= b"--frame".len() && i < head_end + 3 {
+                assert_eq!(m.scanned, i + 1, "byte {i}");
+            }
+        }
+        assert_eq!(frames, [vec![0xFF, 0xD8, 1, 2, 0xFF, 0xD9]]);
+        // A head past the cap still fails, a byte at a time.
+        let mut m = Mjpeg::new("frame");
+        let big = format!("--frame\r\nX: {}", "a".repeat(MAX_HEADERS + 10));
+        let failed = big.as_bytes().chunks(1).any(|c| m.push(c).is_err());
+        assert!(failed);
+    }
+
+    #[test]
+    fn a_masked_server_frame_is_refused() {
+        let unmasked = [0x82, 2, b'{', b'}'];
+        let masked = ws_frame(0x2, b"{}", [1, 2, 3, 4]);
+        assert_eq!(read_ws(&mut std::io::Cursor::new(unmasked), true), Some((0x2, b"{}".to_vec())));
+        assert_eq!(read_ws(&mut std::io::Cursor::new(masked.clone()), true), None);
+        // And the other way round for what a client sends.
+        assert_eq!(read_ws(&mut std::io::Cursor::new(masked), false), Some((0x2, b"{}".to_vec())));
+        assert_eq!(read_ws(&mut std::io::Cursor::new(unmasked), false), None);
+    }
+
+    #[test]
+    fn frames_unacked_past_the_timeout_end_the_slot() {
+        let s = Arc::new(Slot::new(Duration::from_millis(200)));
+        // Nothing in flight: no timeout, however long nothing comes.
+        let t = {
+            let s = Arc::clone(&s);
+            std::thread::spawn(move || s.take())
+        };
+        std::thread::sleep(Duration::from_millis(500));
+        s.put(vec![1]);
+        assert_eq!(t.join().unwrap().unwrap(), [1]);
+        // Acked in time: still going.
+        std::thread::sleep(Duration::from_millis(100));
+        s.ack();
+        s.put(vec![2]);
+        assert_eq!(s.take().unwrap(), [2]);
+        // In flight and never acked: it ends, and stays ended.
+        let t0 = Instant::now();
+        let why = s.take().unwrap_err();
+        assert!(why.contains("acked no frame"), "{why}");
+        assert!(t0.elapsed() >= Duration::from_millis(150), "{:?}", t0.elapsed());
+        s.ack();
+        s.put(vec![3]);
+        assert!(s.take().is_err());
     }
 
     #[test]
@@ -1215,7 +1361,7 @@ mod tests {
                         let _ = c.write_all(resp.as_bytes());
                         // A server frame first (serve-sim's config), unmasked.
                         let _ = c.write_all(&[0x82, 3, 0x82, b'{', b'}']);
-                        while let Some((op, p)) = read_ws(&mut c) {
+                        while let Some((op, p)) = read_ws(&mut c, false) {
                             if op == 0x2 {
                                 let _ = ctx.send(p);
                             }
@@ -1242,7 +1388,13 @@ mod tests {
         let devices = Devices::default();
         let (tx, rx) = mpsc::channel();
         let id = devices
-            .open(&daemon.socket, UDID, Some("t1".into()), move |f| tx.send(f).unwrap(), |_| panic!("ended"))
+            .open(
+                &daemon.socket,
+                UDID,
+                Some("t1".into()),
+                move |f| tx.send(f).map_err(|e| e.to_string()),
+                |_| panic!("ended"),
+            )
             .unwrap();
         let start = daemon.calls().into_iter().find(|(m, _)| m == method::DEVICE_STREAM_START).unwrap();
         assert_eq!(start.1, json!({"udid": UDID, "task": "t1"}));
@@ -1265,7 +1417,7 @@ mod tests {
         let (_d, daemon, sim, _tok) = setup();
         let devices = Devices::default();
         let (etx, erx) = mpsc::channel();
-        devices.open(&daemon.socket, UDID, None, |_| {}, move |why| etx.send(why).unwrap()).unwrap();
+        devices.open(&daemon.socket, UDID, None, |_| Ok(()), move |why| etx.send(why).unwrap()).unwrap();
         let big = format!("--frame\r\nContent-Length: {}\r\n\r\n", MAX_FRAME * 2);
         sim.frames.send(big.into_bytes()).unwrap();
         let why = erx.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1278,8 +1430,9 @@ mod tests {
         let (_d, daemon, sim, _tok) = setup();
         let devices = Arc::new(Devices::default());
         let (tx, rx) = mpsc::channel::<(Vec<u8>, Instant)>();
-        let id =
-            devices.open(&daemon.socket, UDID, None, move |f| tx.send((f, Instant::now())).unwrap(), |_| {}).unwrap();
+        let id = devices
+            .open(&daemon.socket, UDID, None, move |f| tx.send((f, Instant::now())).map_err(|e| e.to_string()), |_| {})
+            .unwrap();
         // Two frames fill the window (nothing acked).
         for n in 1..=2u8 {
             sim.frames.send(part(&[n; 10])).unwrap();
@@ -1320,10 +1473,39 @@ mod tests {
     }
 
     #[test]
+    fn a_frontend_gone_ends_the_stream_and_lets_go() {
+        // The webview's channel is gone (a reload): the first failed send ends the stream.
+        let (_d, daemon, sim, _tok) = setup();
+        let devices = Devices::default();
+        let (etx, erx) = mpsc::channel();
+        let id = devices
+            .open(&daemon.socket, UDID, None, |_| Err("channel closed".into()), move |why| etx.send(why).unwrap())
+            .unwrap();
+        sim.frames.send(part(&[1; 10])).unwrap();
+        let why = erx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(why.contains("frontend is gone"), "{why}");
+        assert!(daemon.wait_calls(method::DEVICE_STREAM_STOP, 1, Duration::from_secs(5)));
+        assert!(devices.input(id, json!({"type": "button", "button": "home"})).is_err(), "still in the map");
+    }
+
+    #[test]
+    fn a_frontend_that_stops_acking_ends_the_stream_and_lets_go() {
+        let (_d, daemon, sim, _tok) = setup();
+        let devices = Devices::with_ack_timeout(Duration::from_millis(300));
+        let (etx, erx) = mpsc::channel();
+        let id = devices.open(&daemon.socket, UDID, None, |_| Ok(()), move |why| etx.send(why).unwrap()).unwrap();
+        sim.frames.send(part(&[1; 10])).unwrap();
+        let why = erx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(why.contains("acked no frame"), "{why}");
+        assert!(daemon.wait_calls(method::DEVICE_STREAM_STOP, 1, Duration::from_secs(5)));
+        assert!(devices.dropped(id).is_none(), "still in the map");
+    }
+
+    #[test]
     fn input_goes_over_the_control_socket() {
         let (_d, daemon, sim, tok) = setup();
         let devices = Devices::default();
-        let id = devices.open(&daemon.socket, UDID, None, |_| {}, |_| {}).unwrap();
+        let id = devices.open(&daemon.socket, UDID, None, |_| Ok(()), |_| {}).unwrap();
         let _ = sim.heads.recv_timeout(Duration::from_secs(5)).unwrap();
         devices.input(id, json!({"type": "touch", "phase": "begin", "x": 0.25, "y": 0.75})).unwrap();
         let head = sim.heads.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1338,6 +1520,21 @@ mod tests {
         // A refused event sends nothing.
         assert!(devices.input(id, json!({"type": "text", "text": "x".repeat(2000)})).is_err());
         assert!(sim.control.recv_timeout(Duration::from_millis(200)).is_err());
+        devices.close_all();
+    }
+
+    #[test]
+    fn close_all_detached_lets_go_without_waiting() {
+        let (_d, daemon, _sim, _tok) = setup();
+        let devices = Devices::default();
+        let a = devices.open(&daemon.socket, UDID, None, |_| Ok(()), |_| panic!("ended")).unwrap();
+        devices.close_all_detached();
+        assert!(devices.dropped(a).is_none(), "left the map at once");
+        assert!(daemon.wait_calls(method::DEVICE_STREAM_STOP, 1, Duration::from_secs(5)));
+        // A stream opened afterwards is not touched.
+        let b = devices.open(&daemon.socket, UDID, None, |_| Ok(()), |_| {}).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(devices.dropped(b).is_some());
         devices.close_all();
     }
 }
