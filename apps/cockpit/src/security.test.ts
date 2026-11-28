@@ -166,6 +166,13 @@ describe("Tauri security baseline", () => {
       // acks and close above take its id), for a shell id the daemon gave (shell.open).
       // shell.attach is never in the bridge's allowlist.
       "shell_attach_open",
+      // The iOS Simulator pane: open a device's frame stream (the bridge calls
+      // device.stream_start itself; serve-sim's port and token never reach the webview),
+      // ack a drawn frame, send a validated input event, close.
+      "device_stream_open",
+      "device_frame_ack",
+      "device_input",
+      "device_stream_close",
       "daemon_start",
       // After an update: what the daemon binary on disk says it is (`--version`, no shell,
       // a time limit), and restarting the daemon (daemon.shutdown, then the same start as
@@ -351,6 +358,13 @@ describe("Tauri security baseline", () => {
     expect(block).not.toContain("SHELL_ATTACH");
     expect(shell).toMatch(/async fn shell_attach_open\(\s*app: AppHandle,\s*shell: String,\s*rows: u16,\s*cols: u16,\s*on_msg: Channel<InvokeResponseBody>,?\s*\) -> Result<Opened, BridgeError>/);
     expect(shell).toContain("Target::Shell(shell)");
+    // The device commands take a udid / stream id / input event, never a port, URL or token.
+    expect(shell).toMatch(/async fn device_stream_open\(\s*app: AppHandle,\s*udid: String,\s*task: Option<String>,\s*on_frame: Channel<InvokeResponseBody>,?\s*\) -> Result<u32, BridgeError>/);
+    expect(shell).toContain("fn device_frame_ack(app: State<'_, Cockpit>, id: u32)");
+    expect(shell).toContain("async fn device_input(app: AppHandle, id: u32, ev: Value) -> Result<(), BridgeError>");
+    expect(shell).toContain("async fn device_stream_close(app: AppHandle, id: u32) -> Result<(), BridgeError>");
+    expect(shell).toContain(".devices.input(id, ev)");
+    expect(shell).toContain("c.devices.close_all();");
     // Never the agent's orchestrator methods: proposing and reading children go through its
     // `mirante-orchestrator` MCP server; the cockpit only decides.
     expect(block).not.toContain("TASK_SPAWN_PROPOSE,");

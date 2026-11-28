@@ -1,5 +1,5 @@
-//! Tauri shell of the cockpit: ten commands that forward to `mirante-bridge` (one opens a
-//! person's own shell's stream), three small
+//! Tauri shell of the cockpit: commands that forward to `mirante-bridge` (one opens a
+//! person's own shell's stream, four stream and drive an iOS Simulator), three small
 //! path helpers for adding a project (the home directory, what is at a path, and the git
 //! checkouts in a folder: see `scan`), "Open in editor" (see `editor`) and the file picker
 //! for attachments. No state of its own beyond the running stream, open terminal
@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use mirante_bridge::attach::{Attachments, Opened, Target};
+use mirante_bridge::device::Devices;
 use mirante_bridge::stream::{self, Stream, StreamMsg};
 use mirante_bridge::{rpc as bridge_rpc, BridgeError};
 use mirante_ipc::types::{method, DaemonBinary};
@@ -63,6 +64,8 @@ struct Cockpit {
     socket: PathBuf,
     stream: Mutex<Option<Stream>>,
     attachments: Attachments,
+    /// Open iOS Simulator streams (serve-sim's port and token stay in the bridge).
+    devices: Devices,
     /// Paths the person dropped or picked just now: the only ones `attachment.import` takes.
     grants: grants::Grants,
 }
@@ -75,6 +78,11 @@ fn output_msg(bytes: Vec<u8>) -> InvokeResponseBody {
 
 fn end_msg() -> InvokeResponseBody {
     InvokeResponseBody::Json(r#"{"type":"end"}"#.to_string())
+}
+
+/// A device stream's end, with why: `{"type":"end","why":"…"}`.
+fn device_end_msg(why: &str) -> InvokeResponseBody {
+    InvokeResponseBody::Json(serde_json::json!({"type": "end", "why": why}).to_string())
 }
 
 fn joined<T>(r: Result<Result<T, BridgeError>, tauri::Error>) -> Result<T, BridgeError> {
@@ -161,6 +169,62 @@ async fn shell_attach_open(
                     let _ = on_msg.send(end_msg());
                 },
             )
+        })
+        .await,
+    )
+}
+
+/// An iOS Simulator in the side pane: the bridge asks the daemon for the device's serve-sim
+/// (`device.stream_start`, never in the allowlist; its port and token stay in the bridge)
+/// and sends each JPEG frame raw into `on_frame`, to be acked (`device_frame_ack`), then one
+/// JSON `{"type":"end","why"}` if the stream ends by itself. Pausing is closing: a hidden
+/// tab closes its stream and the daemon keeps serve-sim for its grace period.
+#[tauri::command]
+async fn device_stream_open(
+    app: AppHandle,
+    udid: String,
+    task: Option<String>,
+    on_frame: Channel<InvokeResponseBody>,
+) -> Result<u32, BridgeError> {
+    joined(
+        tauri::async_runtime::spawn_blocking(move || {
+            let c = app.state::<Cockpit>();
+            let out = on_frame.clone();
+            c.devices.open(
+                &c.socket,
+                &udid,
+                task,
+                move |jpeg| {
+                    let _ = out.send(output_msg(jpeg));
+                },
+                move |why| {
+                    let _ = on_frame.send(device_end_msg(&why));
+                },
+            )
+        })
+        .await,
+    )
+}
+
+/// The frontend drew one more frame of a device stream. Never blocks.
+#[tauri::command]
+fn device_frame_ack(app: State<'_, Cockpit>, id: u32) {
+    app.devices.ack(id);
+}
+
+/// A touch, key, text, button or rotation, validated by the bridge's closed `Input` enum
+/// (anything else is refused before it reaches serve-sim's control socket).
+#[tauri::command]
+async fn device_input(app: AppHandle, id: u32, ev: Value) -> Result<(), BridgeError> {
+    joined(tauri::async_runtime::spawn_blocking(move || app.state::<Cockpit>().devices.input(id, ev)).await)
+}
+
+#[tauri::command]
+async fn device_stream_close(app: AppHandle, id: u32) -> Result<(), BridgeError> {
+    joined(
+        tauri::async_runtime::spawn_blocking(move || {
+            app.state::<Cockpit>().devices.close(id);
+            Ok(())
         })
         .await,
     )
@@ -421,6 +485,7 @@ pub fn run() {
             socket,
             stream: Mutex::new(None),
             attachments: Attachments::default(),
+            devices: Devices::default(),
             grants: grants::Grants::default(),
         })
         .invoke_handler(tauri::generate_handler![
@@ -431,6 +496,10 @@ pub fn run() {
             attach_ack,
             attach_close,
             shell_attach_open,
+            device_stream_open,
+            device_frame_ack,
+            device_input,
+            device_stream_close,
             daemon_start,
             daemon_binary_build,
             daemon_restart,
@@ -443,7 +512,11 @@ pub fn run() {
             pick_attachments
         ])
         .on_window_event(|window, event| match event {
-            WindowEvent::Destroyed => window.state::<Cockpit>().attachments.close_all(),
+            WindowEvent::Destroyed => {
+                let c = window.state::<Cockpit>();
+                c.attachments.close_all();
+                c.devices.close_all();
+            }
             // A Finder drop: the native event, before the webview hears of it. Its paths may
             // be imported (once each, for a while); see `grants`.
             WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
@@ -528,6 +601,17 @@ mod tests {
             InvokeResponseBody::Json(j) => {
                 assert_eq!(serde_json::from_str::<Value>(&j).unwrap(), serde_json::json!({"type": "end"}))
             }
+            InvokeResponseBody::Raw(_) => panic!("the end is JSON"),
+        }
+    }
+
+    #[test]
+    fn a_device_stream_ends_with_json_saying_why() {
+        match device_end_msg("serve-sim exited") {
+            InvokeResponseBody::Json(j) => assert_eq!(
+                serde_json::from_str::<Value>(&j).unwrap(),
+                serde_json::json!({"type": "end", "why": "serve-sim exited"})
+            ),
             InvokeResponseBody::Raw(_) => panic!("the end is JSON"),
         }
     }
