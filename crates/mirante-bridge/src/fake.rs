@@ -182,7 +182,7 @@ fn answer(shared: &Arc<Mutex<Shared>>, m: &str, p: &Value) -> Result<Value, RpcE
         method::DEVICE_LIST | method::DEVICE_TOOLS => Ok(json!([])),
         method::DEVICE_SETUP => Ok(json!({"arm64": true, "xcode": false, "ios_runtime": false,
             "node": {"found": false}, "serve_sim": {"installed": false, "pinned": "0.1.49"},
-            "install_command": "npm install --prefix ~/.mirante/tools --ignore-scripts --no-audit --no-fund --save-exact serve-sim@0.1.49",
+            "install_command": "npm ci --prefix ~/.mirante/tools --ignore-scripts --no-audit --no-fund --no-update-notifier --registry=https://registry.npmjs.org/ --userconfig=~/.mirante/tools/mirante-empty.npmrc --globalconfig=~/.mirante/tools/mirante-empty.npmrc",
             "ready": false})),
         method::DAEMON_SETTINGS => {
             Ok(json!({"auto_resume": p["auto_resume"].as_bool().unwrap_or(true), "forced_by_env": false,

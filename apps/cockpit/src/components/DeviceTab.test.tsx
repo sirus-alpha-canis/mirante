@@ -28,7 +28,7 @@ const ready: DeviceSetup = {
   ios_runtime: true,
   node: { found: true, version: "22.1.0" },
   serve_sim: { installed: true, version: "0.1.49", pinned: "0.1.49" },
-  install_command: "npm install --ignore-scripts --no-audit --no-fund --prefix ~/.mirante/tools serve-sim@0.1.49",
+  install_command: "npm ci --prefix ~/.mirante/tools --ignore-scripts --no-audit --no-fund --no-update-notifier --registry=https://registry.npmjs.org/",
   ready: true,
 };
 const missing: DeviceSetup = { ...ready, serve_sim: { installed: false, pinned: "0.1.49" }, ready: false };

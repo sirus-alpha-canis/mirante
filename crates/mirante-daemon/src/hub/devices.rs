@@ -5,10 +5,12 @@
 //! - **simctl** runs through [`run_capped`]: `xcrun` by absolute path, no shell, a cleared
 //!   environment, a timeout and a capped output. A udid must have the UUID shape and be in
 //!   `simctl list devices available`.
-//! - **serve-sim** is the pinned [`SERVE_SIM_VERSION`], from Mirante's tools folder
-//!   (`<home>/tools`, installed only by `device.tool_install` on a click) or a global
-//!   install of that same version. It runs as `node <cli> --no-preview -q -p <port>
-//!   <udid>`, never `--detach`, never `--allow-exec`; its auth token (32 random bytes) goes
+//! - **serve-sim** is the pinned [`SERVE_SIM_VERSION`], only from Mirante's tools folder
+//!   (`<home>/tools`, installed only by `device.tool_install` on a click: `npm ci` of an
+//!   embedded lockfile, [`TREE`], that pins every package's version and integrity, with no
+//!   config file of the person's and the public registry; each start re-checks the
+//!   installed tree, [`verify_install`]). A global install is never used. It runs as
+//!   `node <cli> --no-preview -q -p <port> <udid>`, never `--detach`, never `--allow-exec`; its auth token (32 random bytes) goes
 //!   in `SERVE_SIM_AUTH_TOKEN`, not on the command line; the environment is cleared to
 //!   `HOME`, a minimal `PATH`, `TMPDIR=<home>/sim/tmp` (0700) and `SERVE_SIM_CONTROL=0`. It
 //!   must answer on 127.0.0.1 and not on the machine's LAN addresses, else it is killed.
@@ -45,6 +47,240 @@ pub const SERVE_SIM_VERSION: &str = "0.1.49";
 /// Its npm tarball's integrity, as the registry publishes it.
 pub const SERVE_SIM_INTEGRITY: &str =
     "sha512-Q2SC29YDY30+qrfNA7Auv4etGqe++FYT3bionmpnKi3kd1xgisI/ohSyrrLqD9N5UsBMXjITcVecxMCQAV5sgg==";
+/// The registry `device.tool_install` fetches from (never the person's configured one).
+pub const REGISTRY: &str = "https://registry.npmjs.org/";
+
+/// One package of serve-sim's pinned tree: what it is, and the edges npm needs to keep it
+/// (a lockfile entry without them would be pruned as extraneous).
+pub struct Locked {
+    pub name: &'static str,
+    pub version: &'static str,
+    /// The tarball's `sha512-` integrity, as the registry publishes it.
+    pub integrity: &'static str,
+    /// Reached only through peer dependencies (npm installs non-optional peers).
+    pub peer: bool,
+    pub deps: &'static [(&'static str, &'static str)],
+    pub peers: &'static [(&'static str, &'static str)],
+    pub optional_peers: &'static [&'static str],
+    pub bin: &'static [(&'static str, &'static str)],
+    pub node: Option<&'static str>,
+}
+
+/// serve-sim [`SERVE_SIM_VERSION`] and its whole dependency tree, every version exact and
+/// every tarball's integrity pinned (read from registry.npmjs.org on 2026-11-28; nothing
+/// installed to get them). `device.tool_install` writes it as `package-lock.json` and runs
+/// `npm ci`, which installs exactly this or fails; afterwards each installed package is
+/// checked against it ([`verify_install`]). React, react-dom (and its scheduler) and
+/// TypeScript are non-optional peers of serve-sim's dependencies, which npm installs too.
+pub const TREE: &[Locked] = &[
+    Locked {
+        name: "serve-sim",
+        version: SERVE_SIM_VERSION,
+        integrity: SERVE_SIM_INTEGRITY,
+        peer: false,
+        deps: &[("inspect-webkit", "^0.0.5"), ("sonner", "^2.0.7"), ("ws", "^8.21.0")],
+        peers: &[],
+        optional_peers: &[],
+        bin: &[("serve-sim", "dist/serve-sim.js")],
+        node: Some(">=20"),
+    },
+    Locked {
+        name: "inspect-webkit",
+        version: "0.0.5",
+        integrity: "sha512-584wP/2nJO1LX74nqHP2j0tQzlK9ZTi+D0Z9qeLQjtUR/LCMXQHGX8M0vrsqBwTeGakF7q5GMFpg81nxUYlCvw==",
+        peer: false,
+        deps: &[],
+        peers: &[("typescript", "^5")],
+        optional_peers: &[],
+        bin: &[("inspect-webkit", "dist/cli.js")],
+        node: None,
+    },
+    Locked {
+        name: "react",
+        version: "19.3.1",
+        integrity: "sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==",
+        peer: true,
+        deps: &[],
+        peers: &[],
+        optional_peers: &[],
+        bin: &[],
+        node: Some(">=0.10.0"),
+    },
+    Locked {
+        name: "react-dom",
+        version: "19.3.1",
+        integrity: "sha512-Y0bARz53lhEC1NMCASs0/j+faB/zqt3R8hpvg1e8+61ZVJ4UL0UdC4cBbXfZMcIuhrfgeILTLe+ZeBCavQPtKQ==",
+        peer: true,
+        deps: &[("scheduler", "^0.28.0")],
+        peers: &[("react", "^19.3.1")],
+        optional_peers: &[],
+        bin: &[],
+        node: None,
+    },
+    Locked {
+        name: "scheduler",
+        version: "0.28.0",
+        integrity: "sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==",
+        peer: true,
+        deps: &[],
+        peers: &[],
+        optional_peers: &[],
+        bin: &[],
+        node: None,
+    },
+    Locked {
+        name: "sonner",
+        version: "2.0.8",
+        integrity: "sha512-UM/ByIoFra8yzV75n1o0Puu0bw5U/9UNnDacrJNspekBewIfsQ3D6ez1nvlWpt7aTsO6rujQtifBpycwIivqlg==",
+        peer: false,
+        deps: &[],
+        peers: &[
+            ("@types/react", "^18.0.0 || ^19.0.0"),
+            ("react", "^18.0.0 || ^19.0.0 || ^19.0.0-rc"),
+            ("react-dom", "^18.0.0 || ^19.0.0 || ^19.0.0-rc"),
+        ],
+        optional_peers: &["@types/react"],
+        bin: &[],
+        node: None,
+    },
+    Locked {
+        name: "typescript",
+        version: "5.9.3",
+        integrity: "sha512-jl1vZzPDinLr9eUt3J/t7V6FgNEw9QjvBPdysz9KfQDD41fQrC2Y4vKQdiaUpFT4bXlb1RHhLpp8wtm6M5TgSw==",
+        peer: true,
+        deps: &[],
+        peers: &[],
+        optional_peers: &[],
+        bin: &[("tsc", "bin/tsc"), ("tsserver", "bin/tsserver")],
+        node: Some(">=14.17"),
+    },
+    Locked {
+        name: "ws",
+        version: "8.23.1",
+        integrity: "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
+        peer: false,
+        deps: &[],
+        peers: &[("bufferutil", "^4.0.1"), ("utf-8-validate", ">=5.0.2")],
+        optional_peers: &["bufferutil", "utf-8-validate"],
+        bin: &[],
+        node: Some(">=10.0.0"),
+    },
+];
+
+/// The tools folder's own package name.
+const ROOT_NAME: &str = "mirante-tools";
+
+fn pairs(p: &[(&str, &str)]) -> Value {
+    Value::Object(p.iter().map(|(k, v)| (k.to_string(), Value::String(v.to_string()))).collect())
+}
+
+/// The tools folder's `package.json`: serve-sim, exact.
+pub fn package_json() -> Value {
+    serde_json::json!({
+        "name": ROOT_NAME,
+        "private": true,
+        "dependencies": { "serve-sim": SERVE_SIM_VERSION },
+    })
+}
+
+/// [`TREE`] as an npm `package-lock.json` (lockfile version 3).
+pub fn package_lock() -> Value {
+    let mut packages = serde_json::Map::new();
+    packages.insert(
+        String::new(),
+        serde_json::json!({ "name": ROOT_NAME, "dependencies": { "serve-sim": SERVE_SIM_VERSION } }),
+    );
+    for p in TREE {
+        let mut e = serde_json::Map::new();
+        e.insert("version".into(), p.version.into());
+        e.insert("resolved".into(), format!("{REGISTRY}{0}/-/{0}-{1}.tgz", p.name, p.version).into());
+        e.insert("integrity".into(), p.integrity.into());
+        if p.peer {
+            e.insert("peer".into(), true.into());
+        }
+        if !p.deps.is_empty() {
+            e.insert("dependencies".into(), pairs(p.deps));
+        }
+        if !p.bin.is_empty() {
+            e.insert("bin".into(), pairs(p.bin));
+        }
+        if let Some(n) = p.node {
+            e.insert("engines".into(), serde_json::json!({ "node": n }));
+        }
+        if !p.peers.is_empty() {
+            e.insert("peerDependencies".into(), pairs(p.peers));
+        }
+        if !p.optional_peers.is_empty() {
+            let meta = p.optional_peers.iter().map(|n| (n.to_string(), serde_json::json!({ "optional": true })));
+            e.insert("peerDependenciesMeta".into(), Value::Object(meta.collect()));
+        }
+        packages.insert(format!("node_modules/{}", p.name), Value::Object(e));
+    }
+    serde_json::json!({ "name": ROOT_NAME, "lockfileVersion": 3, "requires": true, "packages": packages })
+}
+
+fn read_json(path: &Path, max: u64) -> Option<Value> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(max).read_to_end(&mut buf).ok()?;
+    serde_json::from_slice(&buf).ok()
+}
+
+/// Ok when `prefix/node_modules` holds exactly [`TREE`]: each package a real folder (not
+/// a link) whose `package.json` names its name and version, nothing else installed (no
+/// extra package, no nested `node_modules`), npm's own record of what it installed
+/// (`node_modules/.package-lock.json`) naming each pinned version and integrity, and
+/// serve-sim's entry point present.
+pub fn verify_install(prefix: &Path) -> std::result::Result<(), String> {
+    let nm = prefix.join("node_modules");
+    for p in TREE {
+        let dir = nm.join(p.name);
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err(format!("{} is not installed", p.name));
+        }
+        let pj = read_json(&dir.join("package.json"), 256 * 1024);
+        let field = |k: &str| pj.as_ref().and_then(|v| v.get(k)?.as_str().map(str::to_string));
+        let (name, version) = (field("name"), field("version"));
+        if name.as_deref() != Some(p.name) || version.as_deref() != Some(p.version) {
+            return Err(format!("installed {} is {name:?} {version:?}, not {}", p.name, p.version));
+        }
+        if std::fs::symlink_metadata(dir.join("node_modules")).is_ok() {
+            return Err(format!("{} has a node_modules of its own", p.name));
+        }
+    }
+    let mut seen = Vec::new();
+    for e in std::fs::read_dir(&nm).map_err(|e| format!("node_modules: {e}"))? {
+        let e = e.map_err(|e| e.to_string())?;
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n == ".bin" || n == ".package-lock.json" {
+            continue;
+        }
+        if n.starts_with('@') {
+            for s in std::fs::read_dir(e.path()).map_err(|e| e.to_string())? {
+                seen.push(format!("{n}/{}", s.map_err(|e| e.to_string())?.file_name().to_string_lossy()));
+            }
+        } else {
+            seen.push(n);
+        }
+    }
+    if let Some(extra) = seen.iter().find(|n| !TREE.iter().any(|p| p.name == n.as_str())) {
+        return Err(format!("npm installed {extra}, which is not in serve-sim's pinned tree"));
+    }
+    let hidden = read_json(&nm.join(".package-lock.json"), MAX_OUT as u64)
+        .ok_or_else(|| "npm left no record of what it installed".to_string())?;
+    for p in TREE {
+        let e = hidden.get("packages").and_then(|ps| ps.get(format!("node_modules/{}", p.name)));
+        let got = e.and_then(|e| e.get("integrity")).and_then(Value::as_str);
+        if got != Some(p.integrity) || e.and_then(|e| e.get("version")).and_then(Value::as_str) != Some(p.version) {
+            return Err(format!("{}'s integrity {got:?} is not the pinned one", p.name));
+        }
+    }
+    if !serve_sim_cli(&nm.join("serve-sim")).is_file() {
+        return Err("serve-sim's dist/serve-sim.js is missing".into());
+    }
+    Ok(())
+}
+
 /// How long a serve-sim nobody views keeps running.
 pub const STREAM_GRACE: Duration = Duration::from_secs(60);
 /// The oldest Node serve-sim runs on.
@@ -74,8 +310,6 @@ pub struct DeviceTools {
     /// `npm`, when found (beside node).
     pub npm: Option<PathBuf>,
     pub arm64: bool,
-    /// Global `node_modules` folders where a serve-sim of the pinned version may be.
-    pub globals: Vec<PathBuf>,
 }
 
 impl DeviceTools {
@@ -90,15 +324,7 @@ impl DeviceTools {
         let find = |name: &str| dirs.iter().filter(|d| d.is_absolute()).map(|d| d.join(name)).find(|p| p.is_file());
         let node = find("node");
         let npm = node.as_ref().and_then(|n| n.parent()).map(|d| d.join("npm")).filter(|p| p.is_file());
-        let globals =
-            node.as_ref().and_then(|n| n.parent()?.parent().map(|p| p.join("lib/node_modules"))).into_iter().collect();
-        DeviceTools {
-            xcrun: PathBuf::from("/usr/bin/xcrun"),
-            node,
-            npm,
-            arm64: std::env::consts::ARCH == "aarch64",
-            globals,
-        }
+        DeviceTools { xcrun: PathBuf::from("/usr/bin/xcrun"), node, npm, arm64: std::env::consts::ARCH == "aarch64" }
     }
 
     fn node_dir(&self) -> Option<PathBuf> {
@@ -396,18 +622,26 @@ pub fn serve_sim_env(home: &Path, path: &str, tmpdir: &Path, token: &str) -> Vec
     ]
 }
 
-/// `npm`'s arguments for `device.tool_install`: the pinned version into `prefix`, no
-/// install scripts, no audit or funding calls.
+/// The empty file `device.tool_install` gives npm as both its user and global config, so
+/// no `~/.npmrc` (a registry, a token, `ignore-scripts=false`…) applies.
+pub const EMPTY_NPMRC: &str = "mirante-empty.npmrc";
+
+/// `npm`'s arguments for `device.tool_install`: `npm ci` of the pinned lockfile into
+/// `prefix`, no install scripts, no audit, funding or update-notifier calls, the public
+/// registry, and no config file of the person's.
 pub fn install_args(prefix: &Path) -> Vec<String> {
+    let empty = prefix.join(EMPTY_NPMRC);
     vec![
-        "install".into(),
+        "ci".into(),
         "--prefix".into(),
         prefix.to_string_lossy().into_owned(),
         "--ignore-scripts".into(),
         "--no-audit".into(),
         "--no-fund".into(),
-        "--save-exact".into(),
-        format!("serve-sim@{SERVE_SIM_VERSION}"),
+        "--no-update-notifier".into(),
+        format!("--registry={REGISTRY}"),
+        format!("--userconfig={}", empty.display()),
+        format!("--globalconfig={}", empty.display()),
     ]
 }
 
@@ -528,18 +762,15 @@ impl Hub {
         run_capped(&tools.xcrun, args, &env, limit).map_err(|e| HubError::Conflict(e.to_string()))
     }
 
-    /// Where the pinned serve-sim is: Mirante's tools folder first, then a global install.
-    /// The second value is another version found (not used).
-    fn find_serve_sim(&self, tools: &DeviceTools) -> (Option<PathBuf>, Option<String>) {
-        let mut other = None;
-        let local = self.tools_dir().join("node_modules/serve-sim");
-        for pkg in std::iter::once(local).chain(tools.globals.iter().map(|g| g.join("serve-sim"))) {
-            match package_version(&pkg) {
-                Some(v) if v == SERVE_SIM_VERSION && serve_sim_cli(&pkg).is_file() => return (Some(pkg), None),
-                Some(v) => other = other.or(Some(v)),
-                None => {}
-            }
+    /// The pinned serve-sim, only from Mirante's tools folder and only when its whole tree
+    /// checks out ([`verify_install`]); a global install is never used. The second value is
+    /// another serve-sim version found there (not used).
+    fn find_serve_sim(&self) -> (Option<PathBuf>, Option<String>) {
+        let prefix = self.tools_dir();
+        if verify_install(&prefix).is_ok() {
+            return (Some(prefix.join("node_modules/serve-sim")), None);
         }
+        let other = package_version(&prefix.join("node_modules/serve-sim")).filter(|v| v != SERVE_SIM_VERSION);
         (None, other)
     }
 
@@ -577,7 +808,7 @@ impl Hub {
             s.node =
                 ToolFound { found: v.as_deref().and_then(node_major).is_some_and(|m| m >= NODE_MAJOR), version: v };
         }
-        let (pkg, other) = self.find_serve_sim(&tools);
+        let (pkg, other) = self.find_serve_sim();
         s.serve_sim.installed = pkg.is_some();
         s.serve_sim.version = pkg.as_ref().map(|_| SERVE_SIM_VERSION.to_string());
         s.serve_sim.other = other;
@@ -637,9 +868,10 @@ impl Hub {
         self.xcrun(&self.device_tools(), &["simctl", "shutdown", &d.udid], BOOT).map(|_| ())
     }
 
-    /// `device.tool_install`: the command `device.setup` showed, then the installed
-    /// version and the lockfile's integrity checked against the pinned ones (a mismatch
-    /// removes what was installed).
+    /// `device.tool_install`: the pinned `package.json` and `package-lock.json` ([`TREE`])
+    /// written into the tools folder, then the command `device.setup` showed (`npm ci`,
+    /// with only `HOME` and `PATH` in its environment), then every installed package
+    /// checked against [`TREE`] (a mismatch removes the whole `node_modules`).
     pub fn device_tool_install(&self) -> Result<DeviceSetup> {
         let tools = self.device_tools();
         let npm = tools.npm.clone().ok_or_else(|| HubError::Conflict("npm was not found (install Node 20+)".into()))?;
@@ -657,41 +889,32 @@ impl Hub {
     }
 
     fn install_serve_sim(&self, tools: &DeviceTools, npm: &Path) -> Result<()> {
+        let conflict = |e: std::io::Error| HubError::Conflict(format!("could not prepare the tools folder: {e}"));
         let dir =
             SafeDir::create(self.paths.home(), &["tools"], 0o700).map_err(|e| HubError::Conflict(e.to_string()))?;
         let prefix = dir.path().to_path_buf();
+        let nm = prefix.join("node_modules");
+        let remove_nm = || match std::fs::remove_dir_all(&nm) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+        remove_nm().map_err(conflict)?;
+        // A project `.npmrc` in the folder would apply too.
+        match std::fs::remove_file(prefix.join(".npmrc")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(conflict(e)),
+            _ => {}
+        }
+        let json = |v: Value| serde_json::to_vec_pretty(&v).expect("plain JSON");
+        std::fs::write(prefix.join("package.json"), json(package_json())).map_err(conflict)?;
+        std::fs::write(prefix.join("package-lock.json"), json(package_lock())).map_err(conflict)?;
+        std::fs::write(prefix.join(EMPTY_NPMRC), b"").map_err(conflict)?;
         let args = install_args(&prefix);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let env = [
-            ("HOME", self.person_home().to_string_lossy().into_owned()),
-            ("PATH", tools.path()),
-            ("npm_config_ignore_scripts", "true".to_string()),
-            ("npm_config_update_notifier", "false".to_string()),
-        ];
-        run_capped(npm, &args, &env, INSTALL).map_err(|e| HubError::Conflict(format!("npm install failed: {e}")))?;
-        let pkg = prefix.join("node_modules/serve-sim");
-        let refuse = |why: String| {
-            let _ = std::fs::remove_dir_all(&pkg);
-            HubError::Conflict(why)
-        };
-        match package_version(&pkg) {
-            Some(v) if v == SERVE_SIM_VERSION => {}
-            v => return Err(refuse(format!("npm installed serve-sim {v:?}, not {SERVE_SIM_VERSION}"))),
-        }
-        let lock = std::fs::File::open(prefix.join("package-lock.json")).and_then(|f| {
-            let mut b = Vec::new();
-            f.take(MAX_OUT as u64).read_to_end(&mut b)?;
-            Ok(b)
-        });
-        let integrity = lock
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v.pointer("/packages/node_modules~1serve-sim/integrity")?.as_str().map(str::to_string));
-        if integrity.as_deref() != Some(SERVE_SIM_INTEGRITY) {
-            return Err(refuse(format!("serve-sim's integrity {integrity:?} is not the pinned one")));
-        }
-        if !serve_sim_cli(&pkg).is_file() {
-            return Err(refuse("serve-sim's dist/serve-sim.js is missing".into()));
+        let env = [("HOME", self.person_home().to_string_lossy().into_owned()), ("PATH", tools.path())];
+        let ran = run_capped(npm, &args, &env, INSTALL).map_err(|e| format!("npm ci failed: {e}"));
+        if let Err(why) = ran.map(|_| ()).and_then(|()| verify_install(&prefix)) {
+            let _ = remove_nm();
+            return Err(HubError::Conflict(why));
         }
         Ok(())
     }
@@ -718,7 +941,7 @@ impl Hub {
             return Err(HubError::Conflict(format!("{} is not booted (boot it first)", d.name)));
         }
         let tools = self.device_tools();
-        let (pkg, _) = self.find_serve_sim(&tools);
+        let (pkg, _) = self.find_serve_sim();
         let pkg = pkg.ok_or_else(|| HubError::Conflict(format!("serve-sim {SERVE_SIM_VERSION} is not installed")))?;
         let node = tools.node.clone().ok_or_else(|| HubError::Conflict("node was not found".into()))?;
         let mut reg = self.devices();
@@ -927,28 +1150,25 @@ esac
 "#,
         );
         script(&fake.join("node"), "if [ \"$1\" = --version ]; then echo v22.11.0; exit 0; fi\nexec /bin/sh \"$@\"\n");
+        // npm: records its arguments, environment and the lockfile it found, then copies the
+        // tree the test prepared in `fake/tree` (see `fake_tree`).
         script(
             &fake.join("npm"),
             r#"d=$(dirname "$0")
 echo "$@" > "$d/npm-args"
+env > "$d/npm-env"
 p=$3
-mkdir -p "$p/node_modules/serve-sim/dist"
-v=$(cat "$d/npm-version" 2>/dev/null || echo 0.1.49)
-i=$(cat "$d/npm-integrity")
-echo "{\"name\":\"serve-sim\",\"version\":\"$v\"}" > "$p/node_modules/serve-sim/package.json"
-echo "// cli" > "$p/node_modules/serve-sim/dist/serve-sim.js"
-echo "{\"packages\":{\"node_modules/serve-sim\":{\"version\":\"$v\",\"integrity\":\"$i\"}}}" > "$p/package-lock.json"
+cp "$p/package-lock.json" "$d/npm-lock"
+cp "$p/package.json" "$d/npm-package"
+[ -d "$d/tree/node_modules" ] && cp -R "$d/tree/node_modules" "$p/"
+exit $(cat "$d/npm-exit" 2>/dev/null || echo 0)
 "#,
         );
-        std::fs::write(fake.join("npm-integrity"), SERVE_SIM_INTEGRITY).unwrap();
+        fake_tree(&fake.join("tree"), |_| {});
         if serve_sim {
-            let pkg = k.hub.paths().home().join("tools/node_modules/serve-sim");
-            std::fs::create_dir_all(pkg.join("dist")).unwrap();
-            std::fs::write(
-                pkg.join("package.json"),
-                format!(r#"{{"name":"serve-sim","version":"{SERVE_SIM_VERSION}"}}"#),
-            )
-            .unwrap();
+            let tools = k.hub.paths().home().join("tools");
+            fake_tree(&tools, |_| {});
+            let pkg = tools.join("node_modules/serve-sim");
             let rec = fake.display().to_string();
             script(
                 &pkg.join("dist/serve-sim.js"),
@@ -968,9 +1188,33 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
             node: Some(fake.join("node")),
             npm: Some(fake.join("npm")),
             arm64: true,
-            globals: Vec::new(),
         });
         (k, fake)
+    }
+
+    /// What npm would leave in `prefix/node_modules` for [`TREE`] (each package's
+    /// `package.json`, npm's own record, serve-sim's entry point), after `edit` changed the
+    /// list of (name, version, integrity).
+    fn fake_tree(prefix: &Path, edit: impl FnOnce(&mut Vec<(String, String, String)>)) {
+        let mut list: Vec<(String, String, String)> =
+            TREE.iter().map(|p| (p.name.into(), p.version.into(), p.integrity.into())).collect();
+        edit(&mut list);
+        let nm = prefix.join("node_modules");
+        let _ = std::fs::remove_dir_all(&nm);
+        let mut hidden = serde_json::Map::new();
+        for (n, v, i) in &list {
+            std::fs::create_dir_all(nm.join(n)).unwrap();
+            std::fs::write(nm.join(n).join("package.json"), serde_json::json!({"name": n, "version": v}).to_string())
+                .unwrap();
+            hidden.insert(format!("node_modules/{n}"), serde_json::json!({"version": v, "integrity": i}));
+        }
+        std::fs::create_dir_all(nm.join("serve-sim/dist")).unwrap();
+        std::fs::write(nm.join("serve-sim/dist/serve-sim.js"), "// cli").unwrap();
+        std::fs::write(
+            nm.join(".package-lock.json"),
+            serde_json::json!({"lockfileVersion": 3, "packages": hidden}).to_string(),
+        )
+        .unwrap();
     }
 
     /// The files `prefix.*` the fake serve-sims wrote, oldest first.
@@ -1075,21 +1319,33 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
     #[test]
     fn serve_sim_of_another_version_is_reported_not_used() {
         let (k, _fake) = kit(false);
-        let global = k.dir.path().join("global");
-        std::fs::create_dir_all(global.join("serve-sim/dist")).unwrap();
-        std::fs::write(global.join("serve-sim/package.json"), r#"{"version":"0.0.1"}"#).unwrap();
-        std::fs::write(global.join("serve-sim/dist/serve-sim.js"), "").unwrap();
-        let mut tools = k.hub.device_tools();
-        tools.globals = vec![global.clone()];
-        k.hub.set_device_tools(tools);
+        let tools = k.hub.paths().home().join("tools");
+        fake_tree(&tools, |l| l[0].1 = "0.0.1".into());
         let s = k.hub.device_setup().unwrap();
         assert!(!s.serve_sim.installed && !s.ready, "{s:?}");
         assert_eq!(s.serve_sim.other.as_deref(), Some("0.0.1"));
         assert!(matches!(start(&k, BOOTED), Err(HubError::Conflict(_))));
-        // The same pinned version installed globally is used.
-        std::fs::write(global.join("serve-sim/package.json"), format!(r#"{{"version":"{SERVE_SIM_VERSION}"}}"#))
-            .unwrap();
+        // The pinned tree checks out: used.
+        fake_tree(&tools, |_| {});
         assert!(k.hub.device_setup().unwrap().serve_sim.installed);
+        // A dependency of another version, or an extra package, and it is not.
+        fake_tree(&tools, |l| l.iter_mut().find(|p| p.0 == "ws").unwrap().1 = "8.99.0".into());
+        assert!(!k.hub.device_setup().unwrap().serve_sim.installed);
+        fake_tree(&tools, |l| l.push(("left-pad".into(), "1.0.0".into(), "sha512-x".into())));
+        assert!(!k.hub.device_setup().unwrap().serve_sim.installed);
+    }
+
+    #[test]
+    fn a_global_serve_sim_is_never_used() {
+        // Only Mirante's tools folder counts: a global node_modules with the pinned
+        // version (beside node, where npm -g puts it) is not looked at.
+        let (k, fake) = kit(false);
+        let global = fake.parent().unwrap().join("lib/node_modules");
+        fake_tree(global.parent().unwrap(), |_| {});
+        assert!(global.join("serve-sim/dist/serve-sim.js").is_file());
+        let s = k.hub.device_setup().unwrap();
+        assert!(!s.serve_sim.installed && s.serve_sim.other.is_none(), "{s:?}");
+        assert!(matches!(start(&k, BOOTED), Err(HubError::Conflict(_))));
     }
 
     #[test]
@@ -1257,40 +1513,97 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
     }
 
     #[test]
-    fn pinned_version_and_ignore_scripts() {
+    fn pinned_lockfile_ci_and_ignore_scripts() {
         let (k, fake) = kit(false);
         let tools = k.hub.paths().home().join("tools");
+        let empty = tools.join(EMPTY_NPMRC);
         let args = install_args(&tools);
         assert_eq!(
             args,
             [
-                "install",
-                "--prefix",
-                &tools.to_string_lossy(),
-                "--ignore-scripts",
-                "--no-audit",
-                "--no-fund",
-                "--save-exact",
-                "serve-sim@0.1.49"
+                "ci".to_string(),
+                "--prefix".into(),
+                tools.to_string_lossy().into_owned(),
+                "--ignore-scripts".into(),
+                "--no-audit".into(),
+                "--no-fund".into(),
+                "--no-update-notifier".into(),
+                "--registry=https://registry.npmjs.org/".into(),
+                format!("--userconfig={}", empty.display()),
+                format!("--globalconfig={}", empty.display()),
             ]
         );
         let before = k.hub.device_setup().unwrap();
         assert!(!before.serve_sim.installed);
         assert_eq!(before.install_command, format!("{} {}", fake.join("npm").display(), args.join(" ")));
+        // A project .npmrc left in the folder is removed before npm runs.
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700).create(&tools).unwrap();
+        std::fs::write(tools.join(".npmrc"), "ignore-scripts=false\n").unwrap();
         let after = k.hub.device_tool_install().unwrap();
         assert!(after.serve_sim.installed && after.ready, "{after:?}");
-        // npm ran exactly the command shown (its folder resolved).
+        assert!(!tools.join(".npmrc").exists());
+        assert_eq!(std::fs::read(&empty).unwrap(), b"");
+        // npm ran exactly the command shown (its folder resolved), with only HOME and PATH.
         let ran = std::fs::read_to_string(fake.join("npm-args")).unwrap();
-        assert!(ran.contains("--ignore-scripts") && ran.ends_with("serve-sim@0.1.49\n"), "{ran}");
+        assert_eq!(ran.trim_end(), install_args(&std::fs::canonicalize(&tools).unwrap()).join(" "));
+        let env = std::fs::read_to_string(fake.join("npm-env")).unwrap();
+        let mut names: Vec<&str> = env.lines().filter_map(|l| l.split_once('=')).map(|(n, _)| n).collect();
+        names.retain(|n| !["PWD", "SHLVL", "OLDPWD", "_"].contains(n));
+        names.sort();
+        assert_eq!(names, ["HOME", "PATH"], "{env}");
         assert_eq!(std::fs::metadata(&tools).unwrap().permissions().mode() & 0o777, 0o700);
-        // A wrong integrity or version: refused, and what was installed is removed.
-        std::fs::write(fake.join("npm-integrity"), "sha512-AAAA").unwrap();
-        let r = k.hub.device_tool_install();
-        assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains("integrity")), "{r:?}");
-        assert!(!tools.join("node_modules/serve-sim").exists());
-        std::fs::write(fake.join("npm-integrity"), SERVE_SIM_INTEGRITY).unwrap();
-        std::fs::write(fake.join("npm-version"), "0.1.50").unwrap();
-        assert!(k.hub.device_tool_install().is_err());
-        assert!(!k.hub.device_setup().unwrap().serve_sim.installed);
+        // The lockfile npm found pins every package of the tree, exact, with its integrity.
+        let lock: Value = serde_json::from_str(&std::fs::read_to_string(fake.join("npm-lock")).unwrap()).unwrap();
+        assert_eq!(lock, package_lock());
+        assert_eq!(lock["lockfileVersion"], 3);
+        let pkgs = lock["packages"].as_object().unwrap();
+        assert_eq!(pkgs.len(), TREE.len() + 1);
+        for p in TREE {
+            let e = &pkgs[&format!("node_modules/{}", p.name)];
+            assert_eq!(e["version"], p.version);
+            assert_eq!(e["integrity"], p.integrity);
+            assert_eq!(
+                e["resolved"],
+                format!("https://registry.npmjs.org/{0}/-/{0}-{1}.tgz", p.name, p.version).as_str()
+            );
+            assert!(p.integrity.starts_with("sha512-") && p.integrity.len() == 95, "{}", p.name);
+        }
+        assert_eq!(pkgs["node_modules/serve-sim"]["integrity"], SERVE_SIM_INTEGRITY);
+        assert_eq!(pkgs[""]["dependencies"]["serve-sim"], "0.1.49");
+        let pj: Value = serde_json::from_str(&std::fs::read_to_string(fake.join("npm-package")).unwrap()).unwrap();
+        assert_eq!(pj["dependencies"], serde_json::json!({"serve-sim": "0.1.49"}));
+        // Every dependency named in the tree is in the tree, in range of its exact pin
+        // (peers only when they are not optional).
+        for p in TREE {
+            for (dep, _) in p.deps.iter().chain(p.peers.iter().filter(|(n, _)| !p.optional_peers.contains(n))) {
+                assert!(TREE.iter().any(|q| q.name == *dep), "{} needs {dep}", p.name);
+            }
+        }
+
+        let refused = |k: &Kit, what: &str| {
+            let r = k.hub.device_tool_install();
+            assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains(what)), "{r:?}");
+            // The whole node_modules goes, not only serve-sim.
+            assert!(!tools.join("node_modules").exists());
+            assert!(!k.hub.device_setup().unwrap().serve_sim.installed);
+        };
+        // serve-sim's integrity, a dependency's version, an extra package, a dependency's
+        // integrity: each refused.
+        fake_tree(&fake.join("tree"), |l| l[0].2 = "sha512-AAAA".into());
+        refused(&k, "integrity");
+        fake_tree(&fake.join("tree"), |l| l[0].1 = "0.1.50".into());
+        refused(&k, "serve-sim");
+        fake_tree(&fake.join("tree"), |l| l.iter_mut().find(|p| p.0 == "sonner").unwrap().1 = "2.1.0".into());
+        refused(&k, "sonner");
+        fake_tree(&fake.join("tree"), |l| l.push(("@evil/pkg".into(), "1.0.0".into(), "sha512-x".into())));
+        refused(&k, "@evil/pkg");
+        fake_tree(&fake.join("tree"), |l| l.iter_mut().find(|p| p.0 == "ws").unwrap().2 = "sha512-BBBB".into());
+        refused(&k, "ws");
+        // npm itself failing.
+        fake_tree(&fake.join("tree"), |_| {});
+        std::fs::write(fake.join("npm-exit"), "1").unwrap();
+        refused(&k, "npm ci failed");
+        std::fs::remove_file(fake.join("npm-exit")).unwrap();
+        assert!(k.hub.device_tool_install().unwrap().serve_sim.installed);
     }
 }
