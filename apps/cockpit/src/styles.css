@@ -781,6 +781,20 @@ button.skill-chip:hover { color: var(--text); }
 .browser-bad { margin: 0; color: var(--danger); }
 .browser-frame { flex: 1; width: 100%; min-height: 0; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel-2); }
 .browser-refused { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s2); }
+.device-tab { display: flex; flex-direction: column; gap: var(--s2); height: 100%; min-height: 320px; padding-right: var(--s2); }
+.device-head { margin: 0; font-size: var(--fs-md); }
+.device-checks { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--s1); font-size: var(--fs-sm); }
+.device-missing > span:first-child { color: var(--danger); }
+.device-install { display: flex; flex-direction: column; align-items: flex-start; gap: var(--s1); }
+.device-command { display: block; max-width: 100%; overflow-wrap: anywhere; font-family: var(--mono); font-size: var(--fs-sm); }
+.device-bar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); }
+.device-picker { flex: 1; min-width: 0; }
+.device-bad { margin: 0; color: var(--danger); }
+.device-confirm, .device-ended { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1); }
+.device-confirm p, .device-ended p { margin: 0; }
+.device-screen-wrap { display: flex; flex-direction: column; gap: var(--s2); flex: 1; min-height: 0; }
+.device-screen { flex: 1; min-height: 0; max-width: 100%; object-fit: contain; align-self: center; border: 1px solid var(--line); border-radius: var(--r-sm); touch-action: none; }
+.device-screen:focus-visible { outline: 2px solid var(--focus); }
 .quick-open .quick-path { font-family: var(--mono); font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .quick-open .quick-hint { margin: var(--s2) var(--s3) 0; }
 .step-open { margin-left: var(--s1); padding: 0 4px; line-height: 1; }

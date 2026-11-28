@@ -2,7 +2,7 @@
 // (store/cockpit.ts) or imports this module (and tests mock it).
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { t } from "./i18n";
-import type { BridgeError, DaemonBinary, RepoScan, StreamMsg } from "./protocol";
+import type { BridgeError, DaemonBinary, DeviceInput, RepoScan, StreamMsg } from "./protocol";
 import { RpcCode } from "./protocol";
 
 export class DaemonError extends Error {
@@ -145,6 +145,58 @@ export async function attachClose(id: number): Promise<void> {
     await invoke("attach_close", { id });
   } catch (e) {
     throw toDaemonError(e);
+  }
+}
+
+/** A device stream's frames arrive raw (JPEG bytes, an `ArrayBuffer`); its end, when it
+ * ends by itself, is `{ type: "end", why }`. */
+export type DeviceMsg = ArrayBuffer | { type: "end"; why?: string };
+
+/** Streams an iOS Simulator (`device_stream_open`): the bridge starts the device's
+ * serve-sim through the daemon; its port and token never reach the webview. Each frame is
+ * acked once drawn (`deviceFrameAck`). Resolves with the stream's id. */
+export async function deviceStreamOpen(
+  udid: string,
+  task: string | null,
+  onFrame: (jpeg: Uint8Array) => void,
+  onEnd: (why: string) => void,
+): Promise<number> {
+  const ch = new Channel<DeviceMsg>();
+  ch.onmessage = (m) => {
+    if (m instanceof ArrayBuffer) onFrame(new Uint8Array(m));
+    else if (ArrayBuffer.isView(m)) onFrame(new Uint8Array(m.buffer, m.byteOffset, m.byteLength));
+    else if (m && m.type === "end") onEnd(typeof m.why === "string" ? m.why : "");
+  };
+  try {
+    return await invoke<number>("device_stream_open", { udid, task, onFrame: ch });
+  } catch (e) {
+    throw toDaemonError(e);
+  }
+}
+
+/** One frame drawn. Never rejects (a stream that just ended has nothing to ack). */
+export async function deviceFrameAck(id: number): Promise<void> {
+  try {
+    await invoke("device_frame_ack", { id });
+  } catch {
+    // Gone.
+  }
+}
+
+export async function deviceInput(id: number, ev: DeviceInput): Promise<void> {
+  try {
+    await invoke("device_input", { id, ev });
+  } catch (e) {
+    throw toDaemonError(e);
+  }
+}
+
+/** Closes the stream (the daemon keeps serve-sim for its grace period). Never rejects. */
+export async function deviceStreamClose(id: number): Promise<void> {
+  try {
+    await invoke("device_stream_close", { id });
+  } catch {
+    // Already gone.
   }
 }
 

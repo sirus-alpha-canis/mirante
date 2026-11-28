@@ -178,6 +178,28 @@ describe("side pane memory", () => {
     ]);
   });
 
+  it("a Device tab keeps a simulator's udid (or none yet); anything else read back drops the tab", () => {
+    const s = store();
+    const udid = "5B8E9D9C-0F0A-4A6B-9D0E-1C2B3A4D5E6F";
+    const tabs = [
+      { id: "t1", t: { k: "device", udid } },
+      { id: "t2", t: { k: "device", udid: "" } },
+      { id: "t3", t: { k: "device", udid: "booted" } },
+      { id: "t4", t: { k: "device", udid: `${udid}; rm -rf /` } },
+      { id: "t5", t: { k: "device" } },
+    ];
+    s.setItem(paneKey("a"), JSON.stringify({ open: true, width: 40, tabs, active: "t1" }));
+    expect(loadPane(s, "a", alive).tabs).toEqual([
+      { id: "t1", t: { k: "device", udid } },
+      { id: "t2", t: { k: "device", udid: "" } },
+    ]);
+    // A blank Device tab already open is focused, not a second one.
+    let p = openTab(DEFAULT_PANE, { k: "device", udid: "" }, true);
+    p = openTab(p, { k: "steps" }, true);
+    p = openTab(p, { k: "device", udid: "" }, true);
+    expect([p.tabs.length, activeTarget(p)]).toEqual([2, { k: "device", udid: "" }]);
+  });
+
   it("retarget: a tab shows something else in place (the Browser tab navigating)", () => {
     let p = openTab(DEFAULT_PANE, { k: "browser", url: "" }, true);
     p = openTab(p, { k: "shell", n: 1 }, true);

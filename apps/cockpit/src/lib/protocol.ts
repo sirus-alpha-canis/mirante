@@ -800,7 +800,45 @@ export const M = {
   shellResize: "shell.resize",
   shellClose: "shell.close",
   shellList: "shell.list",
+  deviceSetup: "device.setup",
+  deviceList: "device.list",
+  deviceBoot: "device.boot",
+  deviceShutdown: "device.shutdown",
+  deviceToolInstall: "device.tool_install",
 } as const;
+
+/** `device.setup`: what the iOS Simulator pane needs, found or not. */
+export interface DeviceSetup {
+  arm64: boolean;
+  xcode: boolean;
+  ios_runtime: boolean;
+  node: { found: boolean; version?: string };
+  serve_sim: { installed: boolean; version?: string; pinned: string; other?: string };
+  /** The exact command `device.tool_install` runs (shown before the click). */
+  install_command: string;
+  ready: boolean;
+}
+
+/** `device.list`: one available simulator. */
+export interface DeviceView {
+  udid: string;
+  name: string;
+  /** `iOS 18.2`. */
+  runtime: string;
+  /** `Booted`, `Shutdown`, `Booting`, … as simctl says. */
+  state: string;
+  streaming: boolean;
+}
+
+/** What the person does to a device (the bridge's closed `Input` enum checks it again). */
+export type DeviceInput =
+  | { type: "touch"; phase: "begin" | "move" | "end"; x: number; y: number }
+  | { type: "key"; code: string; down: boolean }
+  | { type: "text"; text: string }
+  | { type: "button"; button: "home" | "lock" | "volume_up" | "volume_down" }
+  | { type: "rotate"; orientation: DeviceOrientation };
+
+export type DeviceOrientation = "portrait" | "landscape_right" | "portrait_upside_down" | "landscape_left";
 
 /** `shell.open` / `shell.list`: one of a person's own shells beside a task. */
 export interface ShellView {

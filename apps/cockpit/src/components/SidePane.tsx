@@ -1,6 +1,6 @@
 // The Detail's side pane: tabs (a worktree file, the Diff, Steps, another task's terminal,
 // a memory note, a skill, one of Claude's own agents, the person's own shell, a Browser on a
-// local dev server), one shown,
+// local dev server, an iOS Simulator), one shown,
 // or two side by side (Split). Its header names the shown tab and offers "Open in editor"
 // (files), Swap and Close; the tab strip below adds tabs ("+") and closes them. Bodies
 // reuse the views that exist elsewhere (FileView, DiffTab, NoteView, SkillPanel,
@@ -13,6 +13,7 @@ import { hintsFor, onMac } from "../lib/shortcuts";
 import { localHost } from "../lib/localurl";
 import { activeTarget, clampRatio, closeTab, focusTab, freeShell, openTab, type PaneState, type PaneTarget, retarget, toggleSplit } from "../lib/sidepane";
 import { BrowserTab } from "./BrowserTab";
+import { DeviceTab } from "./DeviceTab";
 import { type AddSurface, PaneTabs } from "./PaneTabs";
 import { closeShell, markFresh, ShellTab } from "./ShellTab";
 import type { TaskView } from "../lib/protocol";
@@ -52,6 +53,8 @@ function useTitle(target: PaneTarget | null): string {
       return t("pane.shell", { n: target.n });
     case "browser":
       return target.url || t("pane.browser");
+    case "device":
+      return t("pane.device");
   }
 }
 
@@ -86,6 +89,8 @@ function tabName(t: ReturnType<typeof useT>, target: PaneTarget): string {
       return t("pane.shell", { n: target.n });
     case "browser":
       return target.url ? localHost(target.url) : t("pane.browser");
+    case "device":
+      return t("pane.device");
   }
 }
 
@@ -150,6 +155,8 @@ function Body({
       return <ShellTab key={`${task.id}:shell:${target.n}`} task={task} n={target.n} />;
     case "browser":
       return <BrowserTab key={`${task.id}:browser:${id}`} url={target.url} onNavigate={(url) => id && onRetarget(id, { k: "browser", url })} />;
+    case "device":
+      return <DeviceTab key={`${task.id}:device:${id}`} taskId={task.id} udid={target.udid} onPick={(udid) => id && onRetarget(id, { k: "device", udid })} />;
     default:
       return <p className="muted small">{t("pane.unavailable")}</p>;
   }
@@ -229,6 +236,7 @@ export function SidePane({
   const add = (what: AddSurface) => {
     if (what === "file") return onAddFile();
     if (what === "browser") return onPane((p) => openTab(p, { k: "browser", url: "" }, true));
+    if (what === "device") return onPane((p) => openTab(p, { k: "device", udid: "" }, true));
     const n = freeShell(pane);
     if (n === null) return;
     markFresh(task.id, n);

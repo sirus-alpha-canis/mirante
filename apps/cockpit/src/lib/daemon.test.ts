@@ -8,7 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
-import { attachAck, attachClose, attachOpen, attachWrite, DaemonError, daemonBinaryBuild, daemonRestart, daemonStart, rpc } from "./daemon";
+import { attachAck, attachClose, attachOpen, attachWrite, DaemonError, daemonBinaryBuild, daemonRestart, daemonStart, deviceFrameAck, deviceInput, deviceStreamClose, deviceStreamOpen, rpc } from "./daemon";
 import { RpcCode } from "./protocol";
 
 describe("daemon transport", () => {
@@ -44,6 +44,33 @@ describe("daemon transport", () => {
     channel!.onmessage(new Uint8Array([104, 0xff, 0]).buffer);
     channel!.onmessage({ type: "end" });
     expect([a, chunks, ended]).toEqual([{ id: 7, input: true }, [[104, 0xff, 0]], true]);
+  });
+
+  it("a device stream: frames come through as bytes, the end with why; ack, input and close name the id", async () => {
+    let channel: { onmessage: (m: unknown) => void } | undefined;
+    invoke.mockImplementation(async (cmd: string, args: { onFrame: typeof channel }) => {
+      if (cmd === "device_stream_open") channel = args.onFrame;
+      return cmd === "device_stream_open" ? 4 : undefined;
+    });
+    const frames: number[][] = [];
+    let why: string | null = null;
+    const id = await deviceStreamOpen("U-1", "t1", (b) => frames.push([...b]), (w) => (why = w));
+    expect(invoke).toHaveBeenCalledWith("device_stream_open", { udid: "U-1", task: "t1", onFrame: channel });
+    channel!.onmessage(new Uint8Array([0xff, 0xd8]).buffer);
+    channel!.onmessage({ type: "end", why: "serve-sim exited" });
+    expect([id, frames, why]).toEqual([4, [[0xff, 0xd8]], "serve-sim exited"]);
+    await deviceFrameAck(4);
+    await deviceInput(4, { type: "button", button: "home" });
+    await deviceStreamClose(4);
+    expect(invoke).toHaveBeenCalledWith("device_frame_ack", { id: 4 });
+    expect(invoke).toHaveBeenCalledWith("device_input", { id: 4, ev: { type: "button", button: "home" } });
+    expect(invoke).toHaveBeenCalledWith("device_stream_close", { id: 4 });
+    invoke.mockImplementation(async () => {
+      throw { kind: "protocol", message: "not a device input" };
+    });
+    await expect(deviceFrameAck(4)).resolves.toBeUndefined();
+    await expect(deviceStreamClose(4)).resolves.toBeUndefined();
+    await expect(deviceInput(4, { type: "text", text: "é" })).rejects.toBeInstanceOf(DaemonError);
   });
 
   it("acks name the attachment and the byte count; a failed ack is not thrown", async () => {

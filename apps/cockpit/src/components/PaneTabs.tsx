@@ -1,6 +1,6 @@
 // The side pane's tab strip: one tab per thing shown (× closes it), the "+" menu that adds
 // a surface (the person's own Terminal, a File through quick-open, a Browser on a local dev
-// server), and Split. ←/→ move
+// server, an iOS Simulator Device), and Split. ←/→ move
 // between tabs (WAI-ARIA tabs); the menu is a WAI-ARIA menu (↑/↓, Enter, Escape closes it
 // and focus goes back to "+").
 import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
@@ -8,7 +8,7 @@ import { useT } from "../lib/i18n";
 import { MAX_SHELLS, type PaneState } from "../lib/sidepane";
 import { useDismiss } from "../lib/useDismiss";
 
-export type AddSurface = "terminal" | "file" | "browser";
+export type AddSurface = "terminal" | "file" | "browser" | "device";
 
 export function PaneTabs({
   pane,
@@ -122,6 +122,7 @@ function AddMenu({ canAddShell, onAdd }: { canAddShell: boolean; onAdd(what: Add
     { what: "terminal", text: canAddShell ? t("pane.add.terminal") : t("pane.add.terminalFull", { n: MAX_SHELLS }), disabled: !canAddShell },
     { what: "file", text: t("pane.add.file"), disabled: false },
     { what: "browser", text: t("pane.add.browser"), disabled: false },
+    { what: "device", text: t("pane.add.device"), disabled: false },
   ];
   return (
     <span className="popover-wrap" ref={wrap}>

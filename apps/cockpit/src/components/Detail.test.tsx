@@ -593,7 +593,7 @@ describe("Detail (V1 classic)", () => {
       await userEvent.click(screen.getByRole("button", { name: "Review layout" }));
       await userEvent.click(within(pane()!).getByRole("button", { name: "Add to the side pane" }));
       const menu = within(pane()!).getByRole("menu", { name: "Add to the side pane" });
-      expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Terminal", "File…", "Browser"]);
+      expect(within(menu).getAllByRole("menuitem").map((m) => m.textContent)).toEqual(["Terminal", "File…", "Browser", "Device (iOS Simulator)"]);
       await userEvent.click(within(menu).getByRole("menuitem", { name: "Terminal" }));
       expect(await within(pane()!).findByLabelText("Shell 1 of feat/a")).toHaveAttribute("data-shell", "s1");
       expect(h.calls).toContainEqual(["shell.open", { task: "a", n: 1, rows: 24, cols: 80 }]);
@@ -631,6 +631,17 @@ describe("Detail (V1 classic)", () => {
       await userEvent.click(within(pane()!).getByRole("button", { name: "Add to the side pane" }));
       await userEvent.click(screen.getByRole("menuitem", { name: "Browser" }));
       expect(tabs()).toEqual(["localhost:5173", "Browser"]);
+    });
+
+    it("+ → Device adds a Device tab that asks what the simulator needs (nothing installs or streams by itself)", async () => {
+      const h = setup();
+      act(() => togglePane());
+      await userEvent.click(within(pane()!).getByRole("button", { name: "Add to the side pane" }));
+      await userEvent.click(screen.getByRole("menuitem", { name: "Device (iOS Simulator)" }));
+      expect(tabs()).toEqual(["Device"]);
+      expect(JSON.parse(h.env.storage.getItem("mirante.pane.a")!).tabs).toEqual([{ id: "t1", t: { k: "device", udid: "" } }]);
+      await waitFor(() => expect(h.calls.map((c) => c[0])).toContain("device.setup"));
+      expect(h.calls.map((c) => c[0])).not.toContain("device.tool_install");
     });
 
     it("Escape closes the + menu and focus goes back to +", async () => {

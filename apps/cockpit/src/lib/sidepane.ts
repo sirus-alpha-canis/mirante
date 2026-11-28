@@ -17,7 +17,9 @@ export type PaneTarget =
   /** The person's own shell in this task's worktree, number `n` (1..MAX_SHELLS). */
   | { k: "shell"; n: number }
   /** A dev server on this machine (`checkLocalUrl`); "" while nothing is typed yet. */
-  | { k: "browser"; url: string };
+  | { k: "browser"; url: string }
+  /** An iOS Simulator by its udid; "" while none is picked yet. */
+  | { k: "device"; udid: string };
 
 export interface PaneTab {
   id: string;
@@ -68,6 +70,9 @@ export function clampRatio(r: number): number {
   return Math.min(SPLIT_MAX, Math.max(SPLIT_MIN, r));
 }
 
+/** A simulator's udid (simctl's UUID); the daemon checks it against its list again. */
+export const UDID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
+
 const str = (v: unknown, max = 4096): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
 
 /** A stored target, checked field by field; null when it is not one. */
@@ -100,6 +105,9 @@ export function checkTarget(v: unknown): PaneTarget | null {
       const u = typeof o.url === "string" ? checkLocalUrl(o.url) : null;
       return u?.ok ? { k: "browser", url: u.url } : null;
     }
+    case "device":
+      if (o.udid === "") return { k: "device", udid: "" };
+      return typeof o.udid === "string" && UDID.test(o.udid) ? { k: "device", udid: o.udid } : null;
     default:
       return null;
   }
@@ -237,7 +245,7 @@ export function openTab(p: PaneState, target: PaneTarget, fresh = false): PaneSt
   return { ...p, open: true, tabs: [...tabs, { id, t: target }], active: id };
 }
 
-/** Tab `id` shows `target` instead, in place (the Browser tab navigating). */
+/** Tab `id` shows `target` instead, in place (the Browser tab navigating, a Device picked). */
 export function retarget(p: PaneState, id: string, target: PaneTarget): PaneState {
   if (!p.tabs.some((t) => t.id === id)) return p;
   return { ...p, tabs: p.tabs.map((t) => (t.id === id ? { id, t: target } : t)) };
