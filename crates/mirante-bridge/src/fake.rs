@@ -23,6 +23,8 @@ struct Shared {
     skills: crate::fake_skills::SkillsDemo,
     /// Removed on `daemon.shutdown` (nothing answers there any more).
     socket: PathBuf,
+    /// `device.stream_start`'s answer (else not found).
+    device_grant: Option<Value>,
 }
 
 #[derive(Clone)]
@@ -102,6 +104,12 @@ impl FakeDaemon {
         s.subscribers.clear();
     }
 
+    /// `device.stream_start` answers this grant (a test's MJPEG / control server).
+    pub fn set_device_grant(&self, port: u16, token: &str) {
+        self.shared.lock().unwrap().device_grant =
+            Some(json!({"stream": "s1", "udid": "5B8E9D9C-0F0A-4A6B-9D0E-1C2B3A4D5E6F", "port": port, "token": token}));
+    }
+
     /// A new boot: later subscriptions get a full snapshot whatever they ask for.
     pub fn set_boot(&self, boot: &str) {
         self.shared.lock().unwrap().boot_id = boot.into();
@@ -168,6 +176,14 @@ fn answer(shared: &Arc<Mutex<Shared>>, m: &str, p: &Value) -> Result<Value, RpcE
             .cloned()
             .ok_or_else(|| RpcError::new(code::NOT_FOUND, format!("no task {}", p["task"]))),
         method::PERMISSION_LIST | method::TASK_EVENTS => Ok(json!([])),
+        method::DEVICE_STREAM_START => {
+            s.device_grant.clone().ok_or_else(|| RpcError::new(code::NOT_FOUND, "no available iOS simulator"))
+        }
+        method::DEVICE_LIST | method::DEVICE_TOOLS => Ok(json!([])),
+        method::DEVICE_SETUP => Ok(json!({"arm64": true, "xcode": false, "ios_runtime": false,
+            "node": {"found": false}, "serve_sim": {"installed": false, "pinned": "0.1.49"},
+            "install_command": "npm install --prefix ~/.mirante/tools --ignore-scripts --no-audit --no-fund --save-exact serve-sim@0.1.49",
+            "ready": false})),
         method::DAEMON_SETTINGS => {
             Ok(json!({"auto_resume": p["auto_resume"].as_bool().unwrap_or(true), "forced_by_env": false,
                       "summaries": p["summaries"].as_str().unwrap_or("none")}))

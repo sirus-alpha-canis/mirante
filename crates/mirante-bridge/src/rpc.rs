@@ -119,6 +119,18 @@ pub const ALLOWED: &[&str] = &[
     method::SHELL_RESIZE,
     method::SHELL_CLOSE,
     method::SHELL_LIST,
+    // The iOS Simulator pane: what is set up, the simulators, boot / shut down (the cockpit
+    // confirms), install the pinned serve-sim (the command shown first), the running
+    // serve-sims and stopping one. Never `device.stream_start` / `device.stream_stop`: the
+    // start hands out serve-sim's port and token, which stay in the bridge
+    // ([`crate::device`]), reached through the device's own Tauri commands.
+    method::DEVICE_SETUP,
+    method::DEVICE_LIST,
+    method::DEVICE_BOOT,
+    method::DEVICE_SHUTDOWN,
+    method::DEVICE_TOOL_INSTALL,
+    method::DEVICE_TOOLS,
+    method::DEVICE_STOP,
 ];
 
 /// `session.start` waits for the agent to boot (up to 45 s in the daemon).
@@ -275,9 +287,19 @@ mod tests {
             "shell.resize",
             "shell.close",
             "shell.list",
+            "device.setup",
+            "device.list",
+            "device.boot",
+            "device.shutdown",
+            "device.tool_install",
+            "device.tools",
+            "device.stop",
         ];
         assert_eq!(ALLOWED, expected);
         assert!(!ALLOWED.contains(&method::SHELL_ATTACH));
+        // The stream's port and token never reach page script.
+        assert!(!ALLOWED.contains(&method::DEVICE_STREAM_START));
+        assert!(!ALLOWED.contains(&method::DEVICE_STREAM_STOP));
     }
 
     #[test]
@@ -286,6 +308,8 @@ mod tests {
         let fake = FakeDaemon::start(&d.path().join("d.sock"));
         let refused = [
             method::SHELL_ATTACH,
+            method::DEVICE_STREAM_START,
+            method::DEVICE_STREAM_STOP,
             method::HOOK_EVENT,
             method::DAEMON_SHUTDOWN,
             method::DAEMON_KILL_ORPHAN,

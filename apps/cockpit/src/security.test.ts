@@ -335,7 +335,18 @@ describe("Tauri security baseline", () => {
       "SHELL_RESIZE",
       "SHELL_CLOSE",
       "SHELL_LIST",
+      "DEVICE_SETUP",
+      "DEVICE_LIST",
+      "DEVICE_BOOT",
+      "DEVICE_SHUTDOWN",
+      "DEVICE_TOOL_INSTALL",
+      "DEVICE_TOOLS",
+      "DEVICE_STOP",
     ]);
+    // Never DEVICE_STREAM_START / _STOP: the start hands out serve-sim's port and token,
+    // which stay in the bridge.
+    expect(block).not.toContain("DEVICE_STREAM_START");
+    expect(block).not.toContain("DEVICE_STREAM_STOP");
     // Never SHELL_ATTACH: it takes over the connection, through the shell's own command.
     expect(block).not.toContain("SHELL_ATTACH");
     expect(shell).toMatch(/async fn shell_attach_open\(\s*app: AppHandle,\s*shell: String,\s*rows: u16,\s*cols: u16,\s*on_msg: Channel<InvokeResponseBody>,?\s*\) -> Result<Opened, BridgeError>/);

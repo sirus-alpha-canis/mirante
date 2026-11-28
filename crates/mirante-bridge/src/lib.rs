@@ -7,11 +7,14 @@
 //! - [`stream`]: `events.subscribe` in a thread that reconnects and resumes with
 //!   `since_seq` + `boot_id`.
 //! - [`attach`]: a task's live terminal as raw bytes both ways.
+//! - [`device`]: an iOS Simulator's frames (MJPEG from serve-sim) and input (its control
+//!   WebSocket), the port and token kept here.
 //! - [`daemon`]: finding, starting and restarting `mirante-daemon`, and asking the binary
 //!   its build.
 //! - [`login_env`]: the login shell's PATH and `MIRANTE_*` for a daemon the app starts.
 pub mod attach;
 pub mod daemon;
+pub mod device;
 pub mod login_env;
 pub mod rpc;
 pub mod stream;
