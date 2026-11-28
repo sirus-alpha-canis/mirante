@@ -8,8 +8,8 @@ import { AGENT_KEY } from "./DispatchComposer";
 import { ev, task } from "../test/fixtures";
 import { makeEnv, renderWith, rpcError } from "../test/env";
 
-/** Calls other than the rail's repo-memory and skills reads. */
-const sent = (h: ReturnType<typeof makeEnv>) => h.calls.filter(([m]) => !m.startsWith("dna.") && !m.startsWith("skill."));
+/** Calls other than the rail's repo-memory, skills and helper-program (device.tools) reads. */
+const sent = (h: ReturnType<typeof makeEnv>) => h.calls.filter(([m]) => !m.startsWith("dna.") && !m.startsWith("skill.") && m !== "device.tools");
 import { projects } from "../store/select";
 import { Home } from "./Home";
 

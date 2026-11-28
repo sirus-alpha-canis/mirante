@@ -805,7 +805,18 @@ export const M = {
   deviceBoot: "device.boot",
   deviceShutdown: "device.shutdown",
   deviceToolInstall: "device.tool_install",
+  deviceTools: "device.tools",
+  deviceStop: "device.stop",
 } as const;
+
+/** `device.tools`: a helper program Mirante runs (memguard `kind: "tool"`; never hibernated). */
+export interface ToolView {
+  kind: "tool";
+  name: string;
+  udid: string;
+  bytes?: number;
+  streams: number;
+}
 
 /** `device.setup`: what the iOS Simulator pane needs, found or not. */
 export interface DeviceSetup {

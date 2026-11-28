@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { shallow, useEnv, useLive, useSelect } from "../env";
 import { feedText, type FeedMsg, same, type State } from "../store/state";
 import { type Key, t as tStatic, useT } from "../lib/i18n";
@@ -6,7 +6,7 @@ import { useNow } from "../lib/useNow";
 import { DaemonError } from "../lib/daemon";
 import { HIBERNATE, isHibernated, mb, type Pressure, pressureText, size, type SystemMemory, systemMemory, taskMemory, WAKE } from "../lib/memguard";
 import { Disclosure } from "./Disclosure";
-import type { DaemonStatus, TaskView } from "../lib/protocol";
+import { type DaemonStatus, M, type TaskView, type ToolView } from "../lib/protocol";
 
 /** Hibernate (end the process, keep the native session) or wake (resume it). One request at
  * a time; the state shown is the daemon's (the next event flips the button), never assumed.
@@ -76,6 +76,67 @@ export function HibernateButton({ t }: { t: TaskView }) {
         {tt(asleep ? "mem.wake" : "mem.hibernate")}
       </button>
       {alert}
+    </>
+  );
+}
+
+/** How often the helper programs' memory is read again while the panel shows. */
+export const TOOLS_POLL_MS = 15_000;
+
+/** The helper programs Mirante runs for the person (serve-sim per streamed simulator), as
+ * `device.tools` reports them: memory and viewers, and "Stop device stream" (the simulator
+ * stays up). Report only: the guard never hibernates or stops one by itself. An older daemon
+ * (no `device.tools`) shows nothing. */
+function ToolList() {
+  const { rpc } = useEnv();
+  const tt = useT();
+  const [tools, setTools] = useState<ToolView[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const alive = useRef(true);
+  const load = useCallback(() => {
+    rpc<ToolView[]>(M.deviceTools).then(
+      (v) => alive.current && setTools(Array.isArray(v) ? v.filter((x) => x && x.kind === "tool") : []),
+      () => alive.current && setTools([]),
+    );
+  }, [rpc]);
+  useEffect(() => {
+    alive.current = true;
+    load();
+    const timer = setInterval(load, TOOLS_POLL_MS);
+    return () => {
+      alive.current = false;
+      clearInterval(timer);
+    };
+  }, [load]);
+  if (tools.length === 0) return null;
+  const stop = (udid: string) => {
+    setError(null);
+    rpc(M.deviceStop, { udid })
+      .catch((e: unknown) => alive.current && setError(e instanceof Error ? e.message : String(e)))
+      .finally(load);
+  };
+  return (
+    <>
+      <ul className="mem-list" aria-label={tt("mem.tools")}>
+        {tools.map((x) => (
+          <li key={`${x.name}:${x.udid}`}>
+            <span className="mem-name" title={x.udid}>
+              {x.name}
+            </span>
+            <span className="muted small">
+              {x.bytes !== undefined ? mb(x.bytes) : "—"} · {tt("mem.toolViewers", { n: x.streams })}
+            </span>
+            <button className="btn btn-small" onClick={() => stop(x.udid)}>
+              {tt("mem.stopTool")}
+            </button>
+          </li>
+        ))}
+      </ul>
+      {error && (
+        <span className="error" role="alert">
+          {error}
+        </span>
+      )}
     </>
   );
 }
@@ -188,6 +249,7 @@ export function MemoryPanel({ status, onOpen }: { status: DaemonStatus | null; o
           })}
         </ul>
       )}
+      {status && <ToolList />}
       {latest && <p className="small muted mem-latest">{noticeLine(latest)}</p>}
       {notices.length > 0 && (
         <details className="mem-history">

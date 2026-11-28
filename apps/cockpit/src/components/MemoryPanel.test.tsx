@@ -1,4 +1,4 @@
-import { screen, within } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { RpcCode } from "../lib/protocol";
@@ -32,6 +32,27 @@ describe("MemoryPanel", () => {
     renderWith(opened(h), <MemoryPanel status={null} />);
     expect(screen.getByText("System memory status unknown.")).toBeInTheDocument();
     expect(screen.queryByText(/not available/)).toBeNull();
+  });
+
+  it("lists serve-sim as a helper program (memory, viewers) with Stop device stream; never a Hibernate", async () => {
+    const tool = { kind: "tool", name: "serve-sim", udid: "U-1", bytes: 300 * 2 ** 20, streams: 1 };
+    let running = [tool];
+    const h = makeEnv({
+      "device.tools": () => running,
+      "device.stop": () => {
+        running = [];
+        return {};
+      },
+    });
+    h.load([task("a")]);
+    renderWith(opened(h), <MemoryPanel status={status} />);
+    const list = await screen.findByRole("list", { name: "Helper programs" });
+    expect(list).toHaveTextContent("serve-sim");
+    expect(list).toHaveTextContent("1 viewing");
+    expect(within(list).queryByRole("button", { name: "Hibernate" })).toBeNull();
+    await userEvent.click(within(list).getByRole("button", { name: "Stop device stream" }));
+    expect(h.calls.filter(([m]) => m === "device.stop")).toEqual([["device.stop", { udid: "U-1" }]]);
+    await waitFor(() => expect(screen.queryByRole("list", { name: "Helper programs" })).toBeNull());
   });
 
   it("Hibernate asks first, and warns when the agent is mid-turn", async () => {
