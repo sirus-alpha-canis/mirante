@@ -19,9 +19,18 @@
 //!   then it is killed with everything it started. Archiving a task lets go of its streams;
 //!   daemon shutdown kills every serve-sim. A device is never shut down without the
 //!   person's click (`device.shutdown`).
+//!   Starting one does not hold the registry lock: the device is reserved while serve-sim
+//!   starts, and other starters for it wait and share the outcome.
 //! - serve-sim trusts loopback callers without the token (its `request-trust.ts`): another
 //!   local process can reach the port. Agents can already run `xcrun simctl` themselves, so
-//!   this adds no privilege; the token matters if the port were ever reachable off-box.
+//!   this adds no privilege. The token (read from `SERVE_SIM_AUTH_TOKEN` by its
+//!   `resolveAuthToken`, 0.1.49 source) guards its HTTP routes off-box only.
+//! - **Web pages** (0.1.49 source, desk-read): its HTTP responses carry no
+//!   `Access-Control-Allow-Origin`, so a page cannot read the MJPEG stream; but its
+//!   WebSocket upgrade (`/helper/<udid>/ws`, input) checks neither `Origin` nor trust nor
+//!   token, so a page in the person's browser that finds the random port could send touches
+//!   and keys while serve-sim runs. Not patched (serve-sim is run as is); exposure is kept
+//!   short instead: it runs only while viewed plus [`STREAM_GRACE`] (10 s).
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
@@ -282,7 +291,10 @@ pub fn verify_install(prefix: &Path) -> std::result::Result<(), String> {
 }
 
 /// How long a serve-sim nobody views keeps running.
-pub const STREAM_GRACE: Duration = Duration::from_secs(60);
+/// Short: serve-sim's control WebSocket checks no `Origin` (see the module notes), so a
+/// running serve-sim is reachable from a web page while it runs; the less it runs unviewed,
+/// the better. Long enough for a tab switched away and back.
+pub const STREAM_GRACE: Duration = Duration::from_secs(10);
 /// The oldest Node serve-sim runs on.
 pub const NODE_MAJOR: u32 = 20;
 /// A simctl list or a version check.
@@ -371,10 +383,71 @@ struct StreamRef {
     task: Option<String>,
 }
 
+/// A serve-sim being started (the registry is not locked meanwhile): other starters for
+/// the same device wait on it and share its outcome; a stop, a shutdown or a device
+/// shutdown meanwhile cancels it (the starter kills what it started).
+#[derive(Default)]
+struct Starting {
+    done: Mutex<Option<std::result::Result<(), String>>>,
+    ready: std::sync::Condvar,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+impl Starting {
+    fn finish(&self, r: std::result::Result<(), String>) {
+        let mut d = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        d.get_or_insert(r);
+        self.ready.notify_all();
+    }
+
+    fn wait(&self) -> std::result::Result<(), String> {
+        let mut d = self.done.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(r) = &*d {
+                return r.clone();
+            }
+            d = self.ready.wait(d).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// The reservation of a device being started: whatever happens to the starter (an error,
+/// a panic), it leaves the registry and its waiters get an outcome.
+struct Reservation<'a> {
+    reg: &'a Shared,
+    udid: String,
+    st: Arc<Starting>,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut reg = lock(self.reg);
+        if reg.starting.get(&self.udid).is_some_and(|s| Arc::ptr_eq(s, &self.st)) {
+            reg.starting.remove(&self.udid);
+        }
+        drop(reg);
+        self.st.finish(Err("serve-sim did not start".into()));
+    }
+}
+
 /// serve-sims by device, and the streams that view them.
 pub(crate) struct Registry {
     servers: HashMap<String, Server>,
     streams: HashMap<String, StreamRef>,
+    /// Devices whose serve-sim is being started.
+    starting: HashMap<String, Arc<Starting>>,
+    /// Tests: runs after `device.stream_start`'s task check (an archive can begin there).
+    #[cfg(test)]
+    #[allow(clippy::type_complexity)]
+    pub(crate) after_check: Option<Box<dyn FnOnce(&Hub) + Send>>,
     /// Tests: fake programs (else [`DeviceTools::detect`] per call).
     pub(crate) tools: Option<DeviceTools>,
     /// How long an unviewed serve-sim keeps running ([`STREAM_GRACE`]; tests shorten it).
@@ -388,6 +461,9 @@ impl Default for Registry {
         Registry {
             servers: HashMap::new(),
             streams: HashMap::new(),
+            starting: HashMap::new(),
+            #[cfg(test)]
+            after_check: None,
             tools: None,
             grace: STREAM_GRACE,
             installing: false,
@@ -717,14 +793,28 @@ struct StartLine {
     url: Option<String>,
 }
 
-/// serve-sim's JSON start line: its port, if its URL (when given) is a loopback one.
-pub fn parse_start_line(line: &str) -> Option<std::result::Result<u16, String>> {
+/// serve-sim's JSON start line: its port, when it is the one asked for (`requested`), or
+/// one above it (`-p` is a starting port that moves up past a taken one) with a loopback
+/// URL naming that same port.
+pub fn parse_start_line(line: &str, requested: u16) -> Option<std::result::Result<u16, String>> {
     let s: StartLine = serde_json::from_str(line.trim()).ok()?;
-    if let Some(url) = &s.url {
-        let host = url.strip_prefix("http://").and_then(|r| r.split([':', '/']).next()).unwrap_or("");
-        if !matches!(host, "127.0.0.1" | "localhost") {
-            return Some(Err(format!("serve-sim listens on {url}, not on loopback")));
-        }
+    let Some(url) = &s.url else {
+        return Some(if s.port == requested {
+            Ok(s.port)
+        } else {
+            Err(format!("serve-sim says port {} without a URL, not {requested}", s.port))
+        });
+    };
+    let authority = url.strip_prefix("http://").and_then(|r| r.split('/').next()).unwrap_or("");
+    let (host, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
+    if !matches!(host, "127.0.0.1" | "localhost") {
+        return Some(Err(format!("serve-sim listens on {url}, not on loopback")));
+    }
+    if port.parse::<u16>().ok() != Some(s.port) {
+        return Some(Err(format!("serve-sim's URL {url} does not name its port {}", s.port)));
+    }
+    if s.port < requested {
+        return Some(Err(format!("serve-sim took port {}, below the {requested} asked for", s.port)));
     }
     Some(Ok(s.port))
 }
@@ -857,6 +947,9 @@ impl Hub {
         let gone = {
             let mut reg = self.devices();
             reg.streams.retain(|_, r| r.udid != d.udid);
+            if let Some(st) = reg.starting.get(&d.udid) {
+                st.cancel();
+            }
             reg.servers.remove(&d.udid)
         };
         if let Some(s) = gone {
@@ -920,7 +1013,9 @@ impl Hub {
     }
 
     /// `device.stream_start`: shares the device's serve-sim, or starts one (the device must
-    /// be booted, serve-sim installed).
+    /// be booted, serve-sim installed, node 20+). The registry is not locked while serve-sim
+    /// starts (up to [`START`]): the device is reserved, other starters for it wait and share
+    /// the outcome, everything else goes on.
     pub fn device_stream_start(&self, p: &DeviceStreamStart) -> Result<DeviceStreamGrant> {
         if self.is_shutting_down() {
             return Err(HubError::Conflict("the daemon is shutting down".into()));
@@ -936,6 +1031,13 @@ impl Hub {
             }
             None => None,
         };
+        #[cfg(test)]
+        {
+            let hook = self.devices().after_check.take();
+            if let Some(f) = hook {
+                f(self);
+            }
+        }
         let d = self.listed(&p.udid)?;
         if d.state != "Booted" {
             return Err(HubError::Conflict(format!("{} is not booted (boot it first)", d.name)));
@@ -944,29 +1046,89 @@ impl Hub {
         let (pkg, _) = self.find_serve_sim();
         let pkg = pkg.ok_or_else(|| HubError::Conflict(format!("serve-sim {SERVE_SIM_VERSION} is not installed")))?;
         let node = tools.node.clone().ok_or_else(|| HubError::Conflict("node was not found".into()))?;
-        let mut reg = self.devices();
-        reg.prune();
-        if !reg.servers.contains_key(&d.udid) {
-            let s = self.spawn_serve_sim(&tools, &node, &serve_sim_cli(&pkg), &d.udid)?;
-            reg.servers.insert(d.udid.clone(), s);
-        }
-        let s = reg.servers.get_mut(&d.udid).expect("just inserted");
-        s.idle_since = None;
-        s.gen += 1;
-        let grant = DeviceStreamGrant {
-            stream: mirante_core::model::new_id(),
-            udid: d.udid.clone(),
-            port: s.port,
-            token: s.token.clone(),
+        let grant = loop {
+            let mut reg = self.devices();
+            reg.prune();
+            if let Some(s) = reg.servers.get_mut(&d.udid) {
+                s.idle_since = None;
+                s.gen += 1;
+                let grant = DeviceStreamGrant {
+                    stream: mirante_core::model::new_id(),
+                    udid: d.udid.clone(),
+                    port: s.port,
+                    token: s.token.clone(),
+                };
+                reg.streams.insert(grant.stream.clone(), StreamRef { udid: d.udid.clone(), task: task.clone() });
+                break grant;
+            }
+            if let Some(st) = reg.starting.get(&d.udid).cloned() {
+                drop(reg);
+                st.wait().map_err(HubError::Conflict)?;
+                continue;
+            }
+            let st = Arc::new(Starting::default());
+            reg.starting.insert(d.udid.clone(), Arc::clone(&st));
+            drop(reg);
+            let reservation = Reservation { reg: &self.devices, udid: d.udid.clone(), st: Arc::clone(&st) };
+            let started = self
+                .check_node(&tools, &node)
+                .and_then(|()| self.spawn_serve_sim(&tools, &node, &serve_sim_cli(&pkg), &d.udid));
+            let server = match started {
+                Ok(s) => s,
+                Err(e) => {
+                    st.finish(Err(e.to_string()));
+                    return Err(e);
+                }
+            };
+            let mut reg = self.devices();
+            if st.is_cancelled() {
+                drop(reg);
+                server.kill();
+                let why = format!("the stream of {} was stopped while it started", d.name);
+                st.finish(Err(why.clone()));
+                return Err(HubError::Conflict(why));
+            }
+            reg.servers.insert(d.udid.clone(), server);
+            reg.starting.remove(&d.udid);
+            drop(reg);
+            st.finish(Ok(()));
+            drop(reservation);
         };
-        reg.streams.insert(grant.stream.clone(), StreamRef { udid: d.udid, task });
-        drop(reg);
         // A shutdown that began meanwhile killed what it found; this one too.
         if self.is_shutting_down() {
             self.close_all_devices();
             return Err(HubError::Conflict("the daemon is shutting down".into()));
         }
+        // An archive may have begun since the task check and let go of the task's streams
+        // before this one was in the registry: it sets the lifecycle under the state lock
+        // before letting go, so either this re-check sees it or the release found the stream.
+        if let Some(t) = &task {
+            let gone = match self.lock().store.get_task(t) {
+                Ok(t) if matches!(t.lifecycle, Lifecycle::Archived | Lifecycle::Archiving) => {
+                    Some(format!("task {} is archived", t.branch))
+                }
+                Ok(_) => None,
+                Err(e) => Some(e.to_string()),
+            };
+            if let Some(why) = gone {
+                let _ = self.device_stream_stop(&grant.stream);
+                return Err(HubError::Conflict(why));
+            }
+        }
         Ok(grant)
+    }
+
+    /// node 20+, asked again right before serve-sim starts (it may have changed since
+    /// `device.setup`).
+    fn check_node(&self, tools: &DeviceTools, node: &Path) -> Result<()> {
+        let env = [("HOME", self.person_home().to_string_lossy().into_owned()), ("PATH", tools.path())];
+        let v = run_capped(node, &["--version"], &env, QUICK)
+            .map(|o| String::from_utf8_lossy(&o).trim().to_string())
+            .map_err(|e| HubError::Conflict(format!("node --version failed: {e}")))?;
+        match node_major(&v) {
+            Some(m) if m >= NODE_MAJOR => Ok(()),
+            _ => Err(HubError::Conflict(format!("serve-sim needs Node {NODE_MAJOR}+, found {v:?}"))),
+        }
     }
 
     fn spawn_serve_sim(&self, tools: &DeviceTools, node: &Path, cli: &Path, udid: &str) -> Result<Server> {
@@ -1002,7 +1164,7 @@ impl Hub {
                     Ok(_) => {}
                 }
                 if !sent {
-                    if let Some(port) = parse_start_line(&line) {
+                    if let Some(port) = parse_start_line(&line, port) {
                         let _ = tx.send(port);
                         sent = true;
                     }
@@ -1056,6 +1218,7 @@ impl Hub {
         let gone: Vec<Server> = {
             let mut reg = self.devices();
             reg.streams.clear();
+            reg.starting.values().for_each(|st| st.cancel());
             reg.servers.drain().map(|(_, s)| s).collect()
         };
         for s in gone {
@@ -1095,12 +1258,20 @@ impl Hub {
 
     /// `Stop device stream`: kills a device's serve-sim now (its viewers' streams end).
     pub fn device_stop_server(&self, udid: &str) -> Result<()> {
-        let gone = {
+        let (gone, starting) = {
             let mut reg = self.devices();
             reg.streams.retain(|_, r| r.udid != udid);
-            reg.servers.remove(udid)
+            let starting = reg.starting.get(udid).map(|st| st.cancel()).is_some();
+            (reg.servers.remove(udid), starting)
         };
-        gone.map(Server::kill).ok_or_else(|| HubError::NotFound(format!("no device stream for {udid}")))
+        match gone {
+            Some(s) => {
+                s.kill();
+                Ok(())
+            }
+            None if starting => Ok(()),
+            None => Err(HubError::NotFound(format!("no device stream for {udid}"))),
+        }
     }
 }
 
@@ -1174,6 +1345,7 @@ exit $(cat "$d/npm-exit" 2>/dev/null || echo 0)
                 &pkg.join("dist/serve-sim.js"),
                 &format!(
                     r#"r={rec}
+[ -f "$r/slow" ] && sleep 1
 echo "$@" > "$r/args.$$"
 env > "$r/env.$$"
 sleep 60 &
@@ -1474,6 +1646,89 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
     }
 
     #[test]
+    fn concurrent_starters_share_one_serve_sim_without_locking_the_registry() {
+        let (k, fake) = kit(true);
+        std::fs::write(fake.join("slow"), "").unwrap();
+        let starters: Vec<_> = (0..4)
+            .map(|_| {
+                let hub = Arc::clone(&k.hub);
+                std::thread::spawn(move || {
+                    hub.device_stream_start(&DeviceStreamStart { udid: BOOTED.into(), task: None })
+                })
+            })
+            .collect();
+        // While it starts (its script waits a second), the registry answers at once.
+        wait_for("the device to be reserved", || !k.hub.devices().starting.is_empty());
+        let t0 = Instant::now();
+        assert!(k.hub.device_servers().is_empty(), "not up yet");
+        assert!(t0.elapsed() < Duration::from_millis(300), "the registry was locked: {:?}", t0.elapsed());
+        assert!(k.hub.device_list().is_ok());
+        let grants: Vec<DeviceStreamGrant> = starters.into_iter().map(|t| t.join().unwrap().unwrap()).collect();
+        assert!(grants.iter().all(|g| (g.port, &g.token) == (grants[0].port, &grants[0].token)));
+        let mut ids: Vec<&str> = grants.iter().map(|g| g.stream.as_str()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), 4, "one stream each");
+        assert_eq!(records(&fake, "args").len(), 1, "one serve-sim");
+        assert_eq!(k.hub.device_servers()[0].2, 4);
+        k.hub.close_all_devices();
+    }
+
+    #[test]
+    fn a_failed_start_is_shared_and_leaves_no_reservation() {
+        let (k, fake) = kit(true);
+        std::fs::write(fake.join("slow"), "").unwrap();
+        // The daemon stops the device's stream while it starts: every starter is refused,
+        // and what was started is killed.
+        let starters: Vec<_> = (0..2)
+            .map(|_| {
+                let hub = Arc::clone(&k.hub);
+                std::thread::spawn(move || {
+                    hub.device_stream_start(&DeviceStreamStart { udid: BOOTED.into(), task: None })
+                })
+            })
+            .collect();
+        wait_for("the device to be reserved", || !k.hub.devices().starting.is_empty());
+        k.hub.device_stop_server(BOOTED).unwrap();
+        for t in starters {
+            assert!(matches!(t.join().unwrap(), Err(HubError::Conflict(_))));
+        }
+        assert!(k.hub.device_servers().is_empty());
+        assert!(k.hub.devices().starting.is_empty());
+        assert_eq!(records(&fake, "args").len(), 1, "started once");
+        // The next start starts afresh.
+        std::fs::remove_file(fake.join("slow")).unwrap();
+        start(&k, BOOTED).unwrap();
+        k.hub.close_all_devices();
+    }
+
+    #[test]
+    fn stream_start_rechecks_node() {
+        let (k, fake) = kit(true);
+        script(&fake.join("old-node"), "echo v18.19.0\n");
+        let mut tools = k.hub.device_tools();
+        tools.node = Some(fake.join("old-node"));
+        k.hub.set_device_tools(tools);
+        let r = start(&k, BOOTED);
+        assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains("Node 20")), "{r:?}");
+        assert!(records(&fake, "args").is_empty(), "serve-sim ran");
+        assert!(k.hub.devices().starting.is_empty());
+    }
+
+    #[test]
+    fn an_archive_during_start_lets_go_of_the_stream() {
+        let (k, _fake) = kit(true);
+        k.hub.set_device_grace(Duration::from_millis(100));
+        let t = k.create(AgentKind::Claude, "a").task;
+        let id = t.id.clone();
+        k.hub.devices().after_check = Some(Box::new(move |h: &Hub| h.archive(&id).map(|_| ()).unwrap()));
+        let r = k.hub.device_stream_start(&DeviceStreamStart { udid: BOOTED.into(), task: Some(t.id) });
+        assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains("archived")), "{r:?}");
+        assert!(k.hub.devices().streams.is_empty());
+        wait_for("its serve-sim to stop after the grace period", || k.hub.device_servers().is_empty());
+    }
+
+    #[test]
     fn env_is_cleared() {
         let env = serve_sim_env(Path::new("/Users/p"), "/n/bin:/usr/bin:/bin", Path::new("/m/sim/tmp"), "tok");
         let keys: Vec<&str> = env.iter().map(|(k, _)| *k).collect();
@@ -1499,11 +1754,19 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
 
     #[test]
     fn a_start_line_off_loopback_is_refused() {
-        assert_eq!(parse_start_line(r#"{"port":4100,"url":"http://127.0.0.1:4100"}"#), Some(Ok(4100)));
-        assert_eq!(parse_start_line(r#"{"port":4100,"url":"http://localhost:4100/x"}"#), Some(Ok(4100)));
-        assert!(matches!(parse_start_line(r#"{"port":4100,"url":"http://0.0.0.0:4100"}"#), Some(Err(_))));
-        assert!(matches!(parse_start_line(r#"{"port":4100,"url":"http://192.168.1.9:4100"}"#), Some(Err(_))));
-        assert_eq!(parse_start_line("serve-sim starting…"), None);
+        let p = |l: &str| parse_start_line(l, 4100);
+        assert_eq!(p(r#"{"port":4100,"url":"http://127.0.0.1:4100"}"#), Some(Ok(4100)));
+        assert_eq!(p(r#"{"port":4100,"url":"http://localhost:4100/x"}"#), Some(Ok(4100)));
+        assert!(matches!(p(r#"{"port":4100,"url":"http://0.0.0.0:4100"}"#), Some(Err(_))));
+        assert!(matches!(p(r#"{"port":4100,"url":"http://192.168.1.9:4100"}"#), Some(Err(_))));
+        assert_eq!(p("serve-sim starting…"), None);
+        // The port asked for, or one above it with a URL naming it; nothing else.
+        assert_eq!(p(r#"{"port":4100}"#), Some(Ok(4100)));
+        assert!(matches!(p(r#"{"port":4101}"#), Some(Err(_))));
+        assert_eq!(p(r#"{"port":4102,"url":"http://127.0.0.1:4102"}"#), Some(Ok(4102)));
+        assert!(matches!(p(r#"{"port":4099,"url":"http://127.0.0.1:4099"}"#), Some(Err(_))));
+        assert!(matches!(p(r#"{"port":4102,"url":"http://127.0.0.1:4100"}"#), Some(Err(_))));
+        assert!(matches!(p(r#"{"port":4100,"url":"http://127.0.0.1"}"#), Some(Err(_))));
         // A port nobody listens on fails the loopback check.
         // (Port 1, tcpmux: nothing listens there.)
         assert!(loopback_only(1, &[]).is_err());
