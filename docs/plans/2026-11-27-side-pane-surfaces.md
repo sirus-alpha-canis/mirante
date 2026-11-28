@@ -109,13 +109,22 @@
 - Tests: cockpit `localurl` (7), `BrowserTab` (13), sidepane (2 new), Detail side pane (1 new, 1 updated), security (2 new).
 
 ### Batch C — Device (serve-sim)
-- [ ] 1. `hub/devices.rs` + simctl JSON parsing (fixtures in `hub/testdata`, fake `xcrun` via env override; tests: `udid_must_be_listed`, `setup_reports_missing_node_xcode_runtime`, `non_arm64_reports_unsupported`).
-- [ ] 2. serve-sim supervisor (tests: `never_passes_allow_exec_or_detach`, `random_port_and_token_per_start`, `refcount_stops_after_grace`, `daemon_shutdown_kills_tree`, `env_is_cleared`).
-- [ ] 3. `device.tool_install` (tests: `pinned_version_and_ignore_scripts`, `refused_without_person`).
-- [ ] 4. Bridge `device.rs`: MJPEG parser with caps (`oversize_frame_drops_stream`, `latest_frame_wins`), input enum (`text_over_1k_refused`, `coords_outside_0_1_refused`); Tauri `device_stream_open/close/input` pinned; `device.stream_start` absent from `ALLOWED`.
-- [ ] 5. `DeviceTab.tsx`: checklist, picker, canvas, pointer + keyboard forwarding with focus capture.
-- [ ] 6. memguard `kind: tool` reporting.
-- [ ] 7. `THIRD_PARTY_NOTICES.md`: serve-sim (Apache-2.0, run as a separate program, not bundled).
+- [x] 1. `hub/devices.rs` + simctl JSON parsing (fixtures in `hub/testdata`, fake `xcrun` via env override; tests: `udid_must_be_listed`, `setup_reports_missing_node_xcode_runtime`, `non_arm64_reports_unsupported`).
+- [x] 2. serve-sim supervisor (tests: `never_passes_allow_exec_or_detach`, `random_port_and_token_per_start`, `refcount_stops_after_grace`, `daemon_shutdown_kills_tree`, `env_is_cleared`).
+- [x] 3. `device.tool_install` (tests: `pinned_version_and_ignore_scripts`, `refused_without_person`).
+- [x] 4. Bridge `device.rs`: MJPEG parser with caps (`oversize_frame_drops_stream`, `latest_frame_wins`), input enum (`text_over_1k_refused`, `coords_outside_0_1_refused`); Tauri `device_stream_open/close/input` pinned; `device.stream_start` absent from `ALLOWED`.
+- [x] 5. `DeviceTab.tsx`: checklist, picker, canvas, pointer + keyboard forwarding with focus capture.
+- [x] 6. memguard `kind: tool` reporting.
+- [x] 7. `THIRD_PARTY_NOTICES.md`: serve-sim (Apache-2.0, run as a separate program, not bundled).
+
+**As built (Batch C, 2026-11-28):**
+- *Daemon* (`hub/devices.rs`, 3061922; S1 desk findings in 1c49e23): serve-sim pinned to 0.1.49; its loopback endpoints need no token (S1), so the token is defence in depth only; control frames are binary (tag byte + JSON). `device.tools` / `device.stop` added beyond the plan for the memory guard.
+- *Bridge* (`device.rs`, 8212041): MJPEG with caps, latest frame only, `MAX_INFLIGHT` 2 unacked, ≥ 33 ms apart; the input enum is closed and checked (`check_input`). **No `tungstenite`**: a minimal RFC 6455 client in the file (no new dependency, so no `deny.toml` change). **No pause command**: pausing is closing the stream (the daemon keeps serve-sim for `STREAM_GRACE`, 60 s).
+- *Tauri* (`lib.rs`): `device_stream_open(udid, task, on_frame)` → stream id (JPEG raw on the channel, then `{"type":"end","why"}`), `device_frame_ack(id)` (the ack model; stands in for a pause command), `device_input(id, ev)`, `device_stream_close(id)`; window destroy closes every stream. Signatures pinned in `security.test.ts`.
+- *Cockpit*: `DeviceTab.tsx` (setup checklist; Install only when serve-sim is the one thing missing besides what the person installs, i.e. Apple silicon and Node present; picker by runtime via `<optgroup>`; Boot / Shut down behind an inline confirm; canvas via `createImageBitmap(new Blob([jpeg]))`, acked after each draw; closed on `visibilitychange` hidden and on unmount, i.e. another pane tab; pointer → touch 0..1 with capture; printable keys as `text`, a fixed set of named keys as `key` down/up, ⌘/Ctrl shortcuts not sent, paste as `text`; Home, Lock, Volume ±, Rotate cycling four orientations). `PaneTarget {k:"device", udid}` (udid "" or a UUID; anything else drops the tab), "+ → Device", tab name "Device". `lib/daemon.ts` wrappers. en + pt.
+- *memguard*: the daemon already reported serve-sim trees as `kind: "tool"` (`device.tools`, never in `live`, never hibernated). The cockpit's memory panel now lists them under "Helper programs" (memory, viewers) with **Stop device stream** (`device.stop`), polled every 15 s while the daemon is connected.
+- *Not built*: the device's name in the tab label (it says "Device"); a keyboard layout other than US (the bridge refuses characters it cannot type, and the tab shows the error).
+- Tests: Tauri `a_device_stream_ends_with_json_saying_why`; cockpit `DeviceTab` (12), `daemon` device wrappers (1), sidepane (1), Detail "+ → Device" (1, and the menu list), MemoryPanel helper programs (1), security pins. Founder checklist: `docs/dogfood/side-pane-surfaces.md` §E.
 
 ### Batch D — later, not v1
 - Agent `device_screenshot` MCP tool: own task only, read-only, no input, each screenshot shown to the person in Steps, rate-limited.

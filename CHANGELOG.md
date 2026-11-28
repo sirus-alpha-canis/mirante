@@ -23,6 +23,16 @@ crate and the app share one version. How a release is cut: [RELEASING.md](RELEAS
   inside it on those hosts. Tauri grants no remote origin, so the page cannot call Mirante.
   Back (the addresses typed), Reload, **Open in browser**; a server that refuses to be framed
   says so. The address is remembered with the tab.
+- **Side pane Device tab (iOS Simulator).** **+ → Device** checks what it needs (Apple
+  silicon, Xcode, an iOS runtime, Node 20+, serve-sim 0.1.49) and installs serve-sim only on
+  a click, into `~/.mirante/tools` with `--ignore-scripts` (the command is shown first).
+  Simulators are grouped by runtime, with Refresh, Boot and Shut down (asked first). A
+  booted one streams into the tab (up to 30 fps; the bridge proxies serve-sim's MJPEG, whose
+  loopback port and token never reach the page) and takes taps, typing while focused,
+  Home, Lock, Volume and Rotate; every input is checked by a closed set in the bridge. The
+  stream closes while the tab or window is hidden; serve-sim stops a minute after the last
+  viewer, on archive and on daemon shutdown. The memory panel lists it as a helper program
+  with **Stop device stream** (never hibernated).
 
 ## [0.3.0] — 2026-11-27
 

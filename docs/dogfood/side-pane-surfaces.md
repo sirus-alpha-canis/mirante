@@ -74,3 +74,41 @@ then `python3 -m http.server 8765` in it. Try the release build, then `pnpm taur
       `localhost:8765`.
 - [ ] The framed page cannot open a popup, an alert, or navigate Mirante itself
       (`window.open`, `alert`, `top.location = …` from its console all do nothing).
+
+## E. Device (Batch C: iOS Simulator via serve-sim)
+
+Needs an Apple silicon Mac with Xcode, an iOS simulator runtime and Node 20+. Release build
+first, then `pnpm tauri dev`.
+
+- [ ] **Install via the button.** **+ → Device** with serve-sim not installed: the checklist
+      shows serve-sim 0.1.49 missing and the exact `npm install --ignore-scripts …` command;
+      nothing installs until **Install serve-sim** is clicked; afterwards the checklist is
+      replaced by the simulator picker, and `~/.mirante/tools/` holds serve-sim 0.1.49.
+- [ ] Missing Node or Xcode (try on a machine or PATH without one): it says so and offers
+      no Install button.
+- [ ] **Boot an iPhone.** The picker groups simulators by iOS version; pick a shut-down
+      iPhone → **Boot** → it boots (Simulator.app may open; that is fine) and the stream
+      starts by itself. **Refresh** updates the states.
+- [ ] **Stream.** Frames show and keep up (scroll a list in Settings). Note the frame rate
+      and CPU of `node`/serve-sim and the cockpit in Activity Monitor while streaming
+      (expected: noticeable CPU while frames flow, ~1–2 GB for a booted simulator).
+- [ ] **Tap.** A click taps where clicked (open an app; drag scrolls).
+- [ ] **Type.** Click a text field in the simulator, then type with the canvas focused:
+      letters, digits, symbols, Enter, Backspace, arrows land; ⌘C/⌘V are not sent as keys;
+      pasting text types it.
+- [ ] **Rotate.** Each **Rotate** turns a quarter; the canvas follows the new aspect.
+- [ ] **Home / Lock / Volume.** Home goes to the home screen; Lock locks; Volume shows the
+      volume HUD.
+- [ ] **Pause.** Switch to another pane tab or minimize the window: the stream closes
+      (CPU drops); back, it reconnects. A minute after the last viewer, `ps` shows no
+      serve-sim.
+- [ ] **Stop.** The memory panel lists serve-sim under helper programs with its memory;
+      **Stop device stream** ends it (the tab says the stream ended, with **Reconnect**); the
+      simulator stays booted. **Shut down** asks first, then shuts the simulator down.
+- [ ] **Loopback, no token.** `lsof -iTCP -sTCP:LISTEN -P | grep node` shows serve-sim on
+      127.0.0.1 only. Spike S1 found its loopback endpoints need no token: any local process
+      can reach that port while it runs (same as `xcrun simctl`, which agents can already
+      run). Its port and token never appear in the web inspector (no `device.stream_start`
+      reply reaches the page).
+- [ ] Archive the task while streaming: the stream ends and serve-sim stops after its grace
+      period. Quit the daemon: serve-sim is gone with it.

@@ -221,6 +221,10 @@ More detail, including the fake daemon for UI work without agents:
   **+ → Browser** shows a dev server on this machine (`http://localhost` or `127.0.0.1` on an
   explicit port, nothing else, inside the page too) in a sandboxed frame that gets no access
   to Mirante; a server that refuses to be framed offers **Open in browser**.
+  **+ → Device** shows an iOS Simulator (Apple silicon, Xcode, Node 20+): it lists what is
+  missing and installs serve-sim only when you click (the command is shown first), then
+  lets you pick, boot, shut down (asked first) and use a simulator live (tap, type, Home,
+  Lock, Volume, Rotate). The stream pauses while the tab is hidden.
 - **Grid (⌘G)** shows every agent at once.
 - **Brain (⌘B)** is the repo memory graph and its review queue.
 - **Skills (⌘L)** lists the skill library and its proposals.

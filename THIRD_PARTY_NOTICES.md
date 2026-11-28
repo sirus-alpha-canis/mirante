@@ -24,6 +24,15 @@ copyright in the font's name table.
   (`JetBrainsMono-OFL.txt`). Source: https://github.com/JetBrains/JetBrainsMono
   (release v2.304).
 
+## Programs Mirante runs but does not ship
+
+- **serve-sim** 0.1.49 (npm `serve-sim`), Apache-2.0. Streams an iOS Simulator for the
+  side pane's Device tab. It is not bundled: the person installs it with a click (the exact
+  `npm install --ignore-scripts` command is shown first) into `~/.mirante/tools/`, and the
+  daemon runs it as a separate program (its own process, loopback only, never with
+  `--allow-exec` or `--detach`). No serve-sim code is included in or linked into Mirante;
+  its license text comes with the installed package.
+
 ## Marks (not licensed under Apache-2.0)
 
 - **The Vibely ribbon mark** (`apps/cockpit/src/assets/brand/ribbon.svg`,
