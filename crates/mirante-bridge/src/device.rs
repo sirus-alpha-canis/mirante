@@ -1524,6 +1524,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_that_cannot_connect_lets_go_of_the_daemons_stream() {
+        // The daemon granted a stream, but nothing answers on its port: the open fails and
+        // the daemon's stream ref is released (else serve-sim would stay up as if viewed).
+        let d = TestDir::new();
+        let daemon = FakeDaemon::start(&d.path().join("d.sock"));
+        let dead = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        daemon.set_device_grant(dead, &token());
+        let devices = Devices::default();
+        let r = devices.open(&daemon.socket, UDID, None, |_| Ok(()), |_| panic!("ended"));
+        assert!(matches!(r, Err(BridgeError::Protocol { .. })), "{r:?}");
+        assert!(daemon.wait_calls(method::DEVICE_STREAM_STOP, 1, Duration::from_secs(5)));
+        let stop = daemon.calls().into_iter().find(|(m, _)| m == method::DEVICE_STREAM_STOP).unwrap();
+        assert_eq!(stop.1, json!({"stream": "s1"}));
+    }
+
+    #[test]
     fn close_all_detached_lets_go_without_waiting() {
         let (_d, daemon, _sim, _tok) = setup();
         let devices = Devices::default();
