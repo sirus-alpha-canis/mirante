@@ -135,25 +135,64 @@ export function parseDispatch(input: string, projects: readonly { name: string }
   return { ok: true, value: { agent, repo, group, branch, goal: rest, ...(fanout ? { fanout } : {}) } };
 }
 
-/** The members whose name the goal mentions (ignoring case; a whole word: "Site-B2C" in
- * "change Site-B2C and bff", not "api" in "rapid"), in the order the goal names them. */
+const WORD = /[\p{L}\p{N}_-]/u;
+
+/** Where `name` first appears in `text` (lower case) as a whole word, or -1. */
+function wordAt(text: string, name: string): number {
+  const n = name.toLowerCase();
+  if (!n) return -1;
+  for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) {
+    const before = text[i - 1] ?? " ";
+    const after = text[i + n.length] ?? " ";
+    if (!WORD.test(before) && !WORD.test(after)) return i;
+  }
+  return -1;
+}
+
+/** The members whose name the goal mentions (ignoring case; a whole word: "Web-B2C" in
+ * "change Web-B2C and bff", not "api" in "rapid"), in the order the goal names them. */
 export function reposInGoal<P extends { name: string }>(goal: string, members: readonly P[]): P[] {
   const text = goal.toLowerCase();
-  const word = /[\p{L}\p{N}_-]/u;
-  const at = (name: string): number => {
-    const n = name.toLowerCase();
-    if (!n) return -1;
-    for (let i = text.indexOf(n); i >= 0; i = text.indexOf(n, i + 1)) {
-      const before = text[i - 1] ?? " ";
-      const after = text[i + n.length] ?? " ";
-      if (!word.test(before) && !word.test(after)) return i;
-    }
-    return -1;
-  };
+  const at = (name: string) => wordAt(text, name);
   return members
     .map((p) => ({ p, i: at(p.name) }))
     .filter((x) => x.i >= 0)
     .sort((a, b) => a.i - b.i)
+    .map((x) => x.p);
+}
+
+/** The most repos a goal pre-selects in a folder (the person picks more by hand). */
+export const SUGGEST_MAX = 5;
+
+// Parts of a repo name too common to point at one repo.
+const GENERIC_PARTS = new Set([
+  "admin", "back", "backend", "client", "common", "config", "core", "front", "frontend", "gateway", "infra", "legacy",
+  "main", "mobile", "portal", "server", "service", "services", "shared", "site", "test", "tests", "utils",
+]);
+
+/** The folder's repos a goal points at, to pre-select: a name it mentions (as in
+ * `reposInGoal`), or a distinctive part of one ("login" for login-api: 4+ letters, not
+ * generic, in no other repo's name), in the goal's order; `SUGGEST_MAX` at most. */
+export function suggestedRepos<P extends { name: string }>(goal: string, members: readonly P[]): P[] {
+  const text = goal.toLowerCase();
+  const partsOf = (name: string) => name.toLowerCase().split(/[-_. ]+/).filter((x) => x.length >= 4 && !GENERIC_PARTS.has(x));
+  const owners = new Map<string, number>();
+  for (const m of members) for (const part of new Set(partsOf(m.name))) owners.set(part, (owners.get(part) ?? 0) + 1);
+  const names = new Set(members.map((m) => m.name.toLowerCase()));
+  const at = (m: P): number => {
+    const whole = wordAt(text, m.name);
+    if (whole >= 0) return whole;
+    const hits = partsOf(m.name)
+      .filter((part) => owners.get(part) === 1 && !names.has(part))
+      .map((part) => wordAt(text, part))
+      .filter((i) => i >= 0);
+    return hits.length ? Math.min(...hits) : -1;
+  };
+  return members
+    .map((p) => ({ p, i: at(p) }))
+    .filter((x) => x.i >= 0)
+    .sort((a, b) => a.i - b.i)
+    .slice(0, SUGGEST_MAX)
     .map((x) => x.p);
 }
 

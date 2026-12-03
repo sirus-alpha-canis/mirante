@@ -17,6 +17,8 @@ import {
   nextFreeBranch,
   parseDispatch,
   reposInGoal,
+  suggestedRepos,
+  SUGGEST_MAX,
   resolveRepo,
   suggest,
 } from "./dispatch";
@@ -44,12 +46,26 @@ describe("a folder (group) as the target", () => {
   });
 
   it("pre-checks the repos the goal names, whole words only, in the goal's order", () => {
-    const members = [{ name: "api" }, { name: "bff-flight" }, { name: "Site-B2C" }, { name: "site" }];
+    const members = [{ name: "api" }, { name: "bff-orders" }, { name: "Web-B2C" }, { name: "site" }];
     const names = (goal: string) => reposInGoal(goal, members).map((m) => m.name);
-    expect(names("Here are Site-B2C and bff-flight that you need to change")).toEqual(["Site-B2C", "bff-flight"]);
-    expect(names("make it rapid; the site-b2c checkout")).toEqual(["Site-B2C"]);
+    expect(names("Here are Web-B2C and bff-orders that you need to change")).toEqual(["Web-B2C", "bff-orders"]);
+    expect(names("make it rapid; the web-b2c checkout")).toEqual(["Web-B2C"]);
     expect(names("the site and the API")).toEqual(["site", "api"]);
     expect(names("nothing named here")).toEqual([]);
+  });
+
+  it("suggests the repos a goal names, or a distinctive part of a name, five at most", () => {
+    const members = [{ name: "checkout-web" }, { name: "login-api" }, { name: "orders-api" }, { name: "web" }, { name: "docs" }];
+    const names = (goal: string) => suggestedRepos(goal, members).map((m) => m.name);
+    // The whole name first, then a part only one repo has ("checkout", "login").
+    expect(names("fix the Login flow, then the checkout page")).toEqual(["login-api", "checkout-web"]);
+    // "api" and "web" are shared by several names (or generic): not distinctive.
+    expect(names("the api of the web")).toEqual(["web"]);
+    expect(names("relogin and checkouts")).toEqual([]);
+    expect(names("orders-api and docs")).toEqual(["orders-api", "docs"]);
+    const many = ["a1", "a2", "a3", "a4", "a5", "a6", "a7"].map((name) => ({ name }));
+    expect(suggestedRepos("a1 a2 a3 a4 a5 a6 a7", many).map((m) => m.name)).toEqual(["a1", "a2", "a3", "a4", "a5"]);
+    expect(SUGGEST_MAX).toBe(5);
   });
 
   it("suggests folders after the agent, after the projects", () => {

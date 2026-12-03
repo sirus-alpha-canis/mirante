@@ -33,8 +33,8 @@ import {
   mayHoldSecrets,
   nextFreeBranch,
   parseDispatch,
-  reposInGoal,
   suggest,
+  suggestedRepos,
   type SuggestionItem,
   withContext,
 } from "../lib/dispatch";
@@ -151,41 +151,157 @@ function groupBranches(s: State): string[] {
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The repos of a folder a task may change: a checkbox each (the goal's are pre-checked
- * until the person changes one) and "Select all". The others stay read-only for the agent. */
-function RepoChecklist(props: { group: GroupTarget; checked: string[]; onChange(next: string[]): void }) {
+/** The repos of a folder a task may change, on one line under the field: "none" or a chip
+ * each (the goal's suggested until the person changes one; never more than SUGGEST_MAX),
+ * "Choose repos…"/"Edit" to open the chooser, and a help tip. The others stay read-only. */
+function RepoScope(props: { group: GroupTarget; checked: string[]; suggested: boolean; onChange(next: string[]): void }) {
   const t = useT();
-  const { members } = props.group;
-  const on = new Set(props.checked);
-  const all = members.length > 0 && members.every((m) => on.has(m.path));
-  const some = !all && props.checked.length > 0;
-  const toggle = (path: string) =>
-    props.onChange(on.has(path) ? props.checked.filter((p) => p !== path) : [...props.checked, path]);
+  const { members, name } = props.group;
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const helpId = useId();
+  const dialogId = useId();
+  const byPath = new Map(members.map((m) => [m.path, m]));
+  const picked = props.checked.flatMap((p) => byPath.get(p) ?? []);
+  const rest = members.length - picked.length;
+  const remove = (path: string) => {
+    props.onChange(props.checked.filter((p) => p !== path));
+    trigger.current?.focus();
+  };
   return (
-    <fieldset className="repo-checklist">
-      <legend className="small">{t("dispatch.checklist", { name: props.group.name })}</legend>
-      <label className="repo-check repo-check-all">
-        <input
-          type="checkbox"
-          checked={all}
-          ref={(el) => {
-            if (el) el.indeterminate = some;
-          }}
-          onChange={() => props.onChange(all ? [] : [...props.checked, ...members.map((m) => m.path).filter((p) => !on.has(p))])}
-        />{" "}
-        {t("dispatch.selectAll")}
-      </label>
-      <ul className="repo-check-list">
-        {members.map((m) => (
-          <li key={m.path}>
-            <label className="repo-check" title={m.path}>
-              <input type="checkbox" checked={on.has(m.path)} onChange={() => toggle(m.path)} /> {m.name}
-            </label>
-          </li>
-        ))}
-      </ul>
-      <p className="small muted">{t("dispatch.readOnlyRepos", { name: props.group.name })}</p>
-    </fieldset>
+    <>
+      <div className="repo-scope" role="group" aria-label={t("dispatch.checklist", { name })}>
+        <span className="repo-scope-label">{t("dispatch.changes")}</span>{" "}
+        {picked.length === 0 ? (
+          <span className="muted">{t("dispatch.changesNone", { n: members.length })}</span>
+        ) : (
+          <>
+            <ul className="repo-chips">
+              {picked.map((m) => (
+                <li key={m.path} className="repo-chip" title={m.path}>
+                  <span className="repo-chip-name">{m.name}</span>
+                  <button type="button" className="att-x" aria-label={t("dispatch.removeRepo", { name: m.name })} onClick={() => remove(m.path)}>
+                    ×
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {props.suggested && <span className="repo-scope-hint">{t("dispatch.fromGoal")}</span>}
+            {rest > 0 && (
+              <>
+                <span className="sep" aria-hidden="true">
+                  ·
+                </span>
+                <span className="muted">{tn(rest, "dispatch.readOnlyRestOne", "dispatch.readOnlyRest")}</span>
+              </>
+            )}
+          </>
+        )}
+        <span className="sep" aria-hidden="true">
+          ·
+        </span>
+        <Popover
+          label={t("dispatch.chooseRepos")}
+          open={open}
+          onClose={() => setOpen(false)}
+          trigger={
+            <button
+              ref={trigger}
+              type="button"
+              className="token"
+              aria-haspopup="dialog"
+              aria-expanded={open}
+              aria-controls={open ? dialogId : undefined}
+              onClick={() => setOpen((o) => !o)}
+            >
+              {picked.length ? t("dispatch.editRepos") : t("dispatch.chooseRepos")}
+            </button>
+          }
+        >
+          <RepoChooser id={dialogId} members={members} checked={props.checked} onChange={props.onChange} />
+        </Popover>
+        <button type="button" className="token help-tip" aria-label={t("dispatch.scopeHelp")} aria-describedby={helpId} title={t("dispatch.readOnlyRepos", { name })}>
+          ?
+        </button>
+      </div>
+      <span id={helpId} hidden>
+        {t("dispatch.readOnlyRepos", { name })}
+      </span>
+    </>
+  );
+}
+
+/** The chooser: a filter (type to narrow; Enter picks the first match), "Select all" for the
+ * shown repos, how many are picked, a checkbox each. ↑/↓ walk the filter and the boxes. */
+function RepoChooser(props: { id: string; members: Project[]; checked: string[]; onChange(next: string[]): void }) {
+  const t = useT();
+  const [q, setQ] = useState("");
+  const root = useRef<HTMLDivElement>(null);
+  const needle = q.trim().toLowerCase();
+  const shown = needle ? props.members.filter((m) => m.name.toLowerCase().includes(needle)) : props.members;
+  const on = new Set(props.checked);
+  const all = shown.length > 0 && shown.every((m) => on.has(m.path));
+  const some = !all && shown.some((m) => on.has(m.path));
+  const toggle = (path: string) => props.onChange(on.has(path) ? props.checked.filter((p) => p !== path) : [...props.checked, path]);
+  const toggleAll = () => {
+    const paths = new Set(shown.map((m) => m.path));
+    props.onChange(all ? props.checked.filter((p) => !paths.has(p)) : [...props.checked, ...shown.map((m) => m.path).filter((p) => !on.has(p))]);
+  };
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const stops = [...(root.current?.querySelectorAll<HTMLInputElement>("input") ?? [])];
+    const at = stops.indexOf(document.activeElement as HTMLInputElement);
+    if (at < 0) return;
+    e.preventDefault();
+    stops[Math.max(0, Math.min(stops.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
+  };
+  return (
+    <div id={props.id} className="repo-chooser" ref={root} onKeyDown={onKey}>
+      <input
+        className="popover-search"
+        type="text"
+        aria-label={t("dispatch.filterRepos")}
+        placeholder={t("dispatch.filterRepos")}
+        value={q}
+        autoFocus
+        onChange={(e) => setQ(e.target.value)}
+        onKeyDown={(e) => {
+          // The filter sits in the dispatch form: Enter picks, it never sends.
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          if (shown[0]) toggle(shown[0].path);
+        }}
+      />
+      {shown.length > 0 && (
+        <label className="repo-check repo-check-all">
+          <input
+            type="checkbox"
+            checked={all}
+            ref={(el) => {
+              if (el) el.indeterminate = some;
+            }}
+            onChange={toggleAll}
+          />{" "}
+          {needle ? t("dispatch.selectAllShown", { n: shown.length }) : t("dispatch.selectAll")}
+        </label>
+      )}
+      <span className="small muted" role="status">
+        {t("dispatch.reposPicked", { n: props.checked.length, total: props.members.length })}
+      </span>
+      {shown.length === 0 ? (
+        <p className="small muted">{t("dispatch.noProjectMatch")}</p>
+      ) : (
+        <ul className="repo-choose-list">
+          {shown.map((m) => (
+            <li key={m.path}>
+              <label className="repo-check" title={m.path}>
+                <input type="checkbox" checked={on.has(m.path)} onChange={() => toggle(m.path)} /> {m.name}
+              </label>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
   );
 }
 
@@ -282,7 +398,7 @@ export function DispatchComposer(props: {
   // A folder: the repos the task may change, the goal's by default.
   const members = targetGroup?.members ?? [];
   const memberPaths = members.map((m) => m.path);
-  const checkedOf = (goal: string) => (form.checked ?? reposInGoal(goal, members).map((m) => m.path)).filter((p) => memberPaths.includes(p));
+  const checkedOf = (goal: string) => (form.checked ?? suggestedRepos(goal, members).map((m) => m.path)).filter((p) => memberPaths.includes(p));
   const checked = checkedOf(goalText);
 
   // The branch: named after the goal, past the names this repo's tasks already use, unless
@@ -344,7 +460,7 @@ export function DispatchComposer(props: {
     // A folder: its checked repos (refused when none); files and notes picked in a project
     // name nothing there.
     const across = (g: GroupTarget, goal: string, b: string): Target | string => {
-      const repos = (form.checked ?? reposInGoal(goal, g.members).map((m) => m.path)).filter((p) => g.members.some((m) => m.path === p));
+      const repos = (form.checked ?? suggestedRepos(goal, g.members).map((m) => m.path)).filter((p) => g.members.some((m) => m.path === p));
       if (repos.length === 0) return t("dispatch.pickRepos", { name: g.name });
       const other = foreignRepo(sentRefs, null);
       if (other) return t("dispatch.foreignRefs", { from: repoLabel(other), to: g.name });
@@ -769,9 +885,10 @@ export function DispatchComposer(props: {
         </span>
       </div>
       {targetGroup && (
-        <RepoChecklist
+        <RepoScope
           group={targetGroup}
           checked={checked}
+          suggested={form.checked === null && checked.length > 0}
           onChange={(next) => setForm((f) => ({ ...f, checked: next }))}
         />
       )}

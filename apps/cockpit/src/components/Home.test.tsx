@@ -207,100 +207,165 @@ describe("Home (V3 group chat)", () => {
   it("the repository picker groups a folder's projects like the rail (folding), and leaves hidden ones out", async () => {
     const h = makeEnv();
     h.load([]);
-    const repos = ["/w/gol/site", "/w/gol/api", "/w/gol/old", "/repos/shop"];
+    const repos = ["/w/apps/site", "/w/apps/api", "/w/apps/old", "/repos/shop"];
     h.env.storage.setItem(REPOS_KEY, JSON.stringify(repos));
-    h.env.storage.setItem(HIDDEN_KEY, JSON.stringify(["/w/gol/old"]));
-    h.env.storage.setItem(GROUPS_KEY, JSON.stringify({ "/w/gol/site": "/w/gol", "/w/gol/api": "/w/gol", "/w/gol/old": "/w/gol" }));
+    h.env.storage.setItem(HIDDEN_KEY, JSON.stringify(["/w/apps/old"]));
+    h.env.storage.setItem(GROUPS_KEY, JSON.stringify({ "/w/apps/site": "/w/apps", "/w/apps/api": "/w/apps", "/w/apps/old": "/w/apps" }));
     renderWith(h.env, <Harness env={h.env} registry={repos} />);
     await userEvent.click(repoChip());
-    const group = screen.getByRole("option", { name: /gol \(2\)/ });
+    const group = screen.getByRole("option", { name: /apps \(2\)/ });
     expect(group).toHaveAttribute("aria-expanded", "true");
-    expect(projectOptions()).toEqual(["gol (2)", "api", "site", "shop"]);
+    expect(projectOptions()).toEqual(["apps (2)", "api", "site", "shop"]);
     expect(screen.queryByRole("option", { name: "old" })).toBeNull();
     // Its arrow folds it; ←/→ fold and unfold from the keyboard.
     await userEvent.click(group.querySelector(".picker-fold")!);
-    expect(projectOptions()).toEqual(["gol (2)", "shop"]);
+    expect(projectOptions()).toEqual(["apps (2)", "shop"]);
     expect(screen.getByRole("listbox", { name: "Projects" })).toBeInTheDocument();
     const search = screen.getByRole("combobox", { name: "Search projects" });
-    expect(search).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: /gol/ }).id);
+    expect(search).toHaveAttribute("aria-activedescendant", screen.getByRole("option", { name: /apps/ }).id);
     await userEvent.keyboard("{ArrowRight}");
-    expect(projectOptions()).toEqual(["gol (2)", "api", "site", "shop"]);
+    expect(projectOptions()).toEqual(["apps (2)", "api", "site", "shop"]);
     await userEvent.keyboard("{ArrowLeft}");
-    expect(projectOptions()).toEqual(["gol (2)", "shop"]);
+    expect(projectOptions()).toEqual(["apps (2)", "shop"]);
     // A search shows every match, folded or not.
     await userEvent.type(search, "si");
-    expect(projectOptions()).toEqual(["gol (1)", "site"]);
+    expect(projectOptions()).toEqual(["apps (1)", "site"]);
     await userEvent.keyboard("{ArrowDown}{Enter}");
     expect(repoChip()).toHaveTextContent("Repository site");
   });
 
-  /** A rail with the folder /w/gol (Site-B2C, bff-flight, docs) and /repos/shop. */
-  function gol(answers = {}, tasks: ReturnType<typeof task>[] = []) {
+  /** A rail with the folder /w/suite (checkout-web, login-api, docs) and /repos/shop. */
+  function suite(answers = {}, tasks: ReturnType<typeof task>[] = [], names = ["checkout-web", "login-api", "docs"]) {
     const h = makeEnv(answers);
     h.load(tasks);
-    const repos = ["/w/gol/Site-B2C", "/w/gol/bff-flight", "/w/gol/docs", "/repos/shop"];
+    const repos = [...names.map((n) => `/w/suite/${n}`), "/repos/shop"];
     h.env.storage.setItem(REPOS_KEY, JSON.stringify(repos));
-    h.env.storage.setItem(GROUPS_KEY, JSON.stringify({ "/w/gol/Site-B2C": "/w/gol", "/w/gol/bff-flight": "/w/gol", "/w/gol/docs": "/w/gol" }));
+    h.env.storage.setItem(GROUPS_KEY, JSON.stringify(Object.fromEntries(names.map((n) => [`/w/suite/${n}`, "/w/suite"]))));
     renderWith(h.env, <Harness env={h.env} registry={repos} />);
     return h;
   }
-  const checklist = () => screen.getByRole("group", { name: /Repositories of gol this task may change/ });
-  const box = (name: string | RegExp) => within(checklist()).getByRole("checkbox", { name });
-
-  it("a folder is a target: its row picks it, the goal's repos are pre-checked, the task goes to the checked ones", async () => {
-    const h = gol({ "task.create": task("new", { branch: "mirante/x" }), "session.start": { boot: "booting" } }, [
-      task("old", { repo_path: "/w/gol/bff-flight", branch: "mirante/here-are-site-b2c-and-bff-flight-to" }),
-    ]);
+  const scope = () => screen.getByRole("group", { name: /Repositories of suite this task may change/ });
+  const chooser = () => screen.getByRole("dialog", { name: "Choose repos…" });
+  const box = (name: string | RegExp) => within(chooser()).getByRole("checkbox", { name });
+  const chips = () => within(scope()).queryAllByRole("listitem").map((li) => li.textContent?.replace("×", "").trim());
+  const pickSuite = async (n = 3) => {
     await userEvent.click(repoChip());
-    await userEvent.click(screen.getByRole("option", { name: /gol \(3\)/ }));
-    expect(repoChip()).toHaveTextContent("Repository gol (3)");
-    // Nothing named yet: nothing checked.
-    expect(within(checklist()).getAllByRole("checkbox").filter((c) => (c as HTMLInputElement).checked)).toEqual([]);
-    await userEvent.type(screen.getByLabelText("Goal"), "Here are Site-B2C and bff-flight to change");
-    expect(box("Site-B2C")).toBeChecked();
-    expect(box("bff-flight")).toBeChecked();
-    expect(box("docs")).not.toBeChecked();
-    expect(box("Select all")).toHaveProperty("indeterminate", true);
-    // The hint: the folder, how many repos, the branch (past the one a task of the folder uses).
+    await userEvent.click(screen.getByRole("option", { name: new RegExp(`suite \\(${n}\\)`) }));
+  };
+
+  it("a folder is a target: one line under the field, collapsed, read-only in all until a repo is picked", async () => {
+    suite();
+    await pickSuite();
+    expect(repoChip()).toHaveTextContent("Repository suite (3)");
+    expect(scope()).toHaveTextContent("Changes: none — read-only in all 3");
+    expect(screen.queryAllByRole("checkbox")).toEqual([]);
+    expect(within(scope()).getByRole("button", { name: "Choose repos…" })).toHaveAttribute("aria-expanded", "false");
+    // The worktree explanation is a help tip, not a paragraph.
+    const help = within(scope()).getByRole("button", { name: "How repositories are changed" });
+    expect(help).toHaveAccessibleDescription(/own worktree on the same branch/);
+    expect(scope()).not.toHaveTextContent("worktree");
+  });
+
+  it("the goal's repos are suggested as removable chips; the task goes to the ones left", async () => {
+    const h = suite({ "task.create": task("new", { branch: "mirante/x" }), "session.start": { boot: "booting" } }, [
+      task("old", { repo_path: "/w/suite/login-api", branch: "mirante/fix-checkout-web-and-the-login-flow" }),
+    ]);
+    await pickSuite();
+    await userEvent.type(screen.getByLabelText("Goal"), "Fix checkout-web and the login flow");
+    expect(chips()).toEqual(["checkout-web", "login-api"]);
+    expect(scope()).toHaveTextContent("from your goal");
+    expect(scope()).toHaveTextContent("read-only in the other one");
+    expect(within(scope()).getByRole("button", { name: "Edit" })).toBeInTheDocument();
     const hint = screen.getByLabelText("Where the agent will work");
-    expect(hint).toHaveTextContent("→ gol · 2 repos · ⎇ mirante/here-are-site-b2c-and-bff-flight-to-2");
-    await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+    expect(hint).toHaveTextContent("→ suite · 2 repos · ⎇ mirante/fix-checkout-web-and-the-login-flow-2");
+    await userEvent.click(within(scope()).getByRole("button", { name: "Remove login-api" }));
+    expect(chips()).toEqual(["checkout-web"]);
+    expect(scope()).not.toHaveTextContent("from your goal");
+    expect(hint).toHaveTextContent("1 repo");
+    // Focus lands on the line's button, not lost with the removed chip.
+    expect(within(scope()).getByRole("button", { name: "Edit" })).toHaveFocus();
+    await userEvent.click(screen.getByRole("button", { name: "Dispatch" }));
     await waitFor(() => expect(sent(h).map((c) => c[0])).toEqual(["task.create", "session.start"]));
     expect(sent(h)[0][1]).toEqual({
-      repo: "/w/gol",
-      repos: ["/w/gol/Site-B2C", "/w/gol/bff-flight"],
+      repo: "/w/suite",
+      repos: ["/w/suite/checkout-web"],
       agent: "claude",
-      branch: "mirante/here-are-site-b2c-and-bff-flight-to-2",
+      branch: "mirante/fix-checkout-web-and-the-login-flow-2",
       base: "HEAD",
-      goal: "Here are Site-B2C and bff-flight to change",
+      goal: "Fix checkout-web and the login flow",
     });
   });
 
-  it("the checklist: select all, untick one, and nothing checked is refused before any call", async () => {
-    const h = gol({ "task.create": task("new"), "session.start": { boot: "booting" } });
-    await userEvent.click(repoChip());
-    await userEvent.click(screen.getByRole("option", { name: /gol \(3\)/ }));
+  it("a goal never pre-selects more than five repos", async () => {
+    const names = ["r1", "r2", "r3", "r4", "r5", "r6", "r7"];
+    suite({}, [], names);
+    await pickSuite(7);
+    await userEvent.type(screen.getByLabelText("Goal"), names.join(" "));
+    expect(chips()).toEqual(["r1", "r2", "r3", "r4", "r5"]);
+  });
+
+  it("Choose repos: a filter narrows the list, Select all takes the shown ones, Esc closes; none is refused", async () => {
+    const h = suite({ "task.create": task("new"), "session.start": { boot: "booting" } });
+    await pickSuite();
     await userEvent.type(screen.getByLabelText("Goal"), "tidy the readmes");
     await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
-    expect(screen.getByRole("alert")).toHaveTextContent("Check the repositories of gol this task may change.");
+    expect(screen.getByRole("alert")).toHaveTextContent("Pick the repositories of suite this task may change.");
     expect(sent(h)).toEqual([]);
-    await userEvent.click(box("Select all"));
-    expect(box("docs")).toBeChecked();
-    expect(screen.getByLabelText("Where the agent will work")).toHaveTextContent("3 repos");
-    await userEvent.click(box("bff-flight"));
-    expect(screen.getByLabelText("Where the agent will work")).toHaveTextContent("2 repos");
+    const choose = within(scope()).getByRole("button", { name: "Choose repos…" });
+    await userEvent.click(choose);
+    expect(choose).toHaveAttribute("aria-expanded", "true");
+    const filter = within(chooser()).getByRole("textbox", { name: "Filter repositories" });
+    expect(filter).toHaveFocus();
+    expect(within(chooser()).getAllByRole("checkbox")).toHaveLength(4); // Select all + 3
+    await userEvent.type(filter, "-");
+    expect(within(chooser()).getAllByRole("checkbox").map((c) => c.closest("label")?.textContent?.trim())).toEqual([
+      "Select all 2 shown",
+      "checkout-web",
+      "login-api",
+    ]);
+    await userEvent.click(box("Select all 2 shown"));
+    expect(box("checkout-web")).toBeChecked();
+    expect(within(chooser()).getByRole("status")).toHaveTextContent("2 of 3 selected");
+    // Clear the filter: docs was not shown, so it stays unpicked; Select all is half on.
+    await userEvent.clear(filter);
+    expect(box("docs")).not.toBeChecked();
+    expect(box("Select all")).toHaveProperty("indeterminate", true);
+    // Keyboard: ↓ from the filter walks the boxes, space toggles.
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(box("checkout-web")).toHaveFocus();
+    await userEvent.keyboard(" ");
+    expect(box("checkout-web")).not.toBeChecked();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(box("Select all")).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Choose repos…" })).toBeNull();
+    expect(chips()).toEqual(["login-api"]);
+    expect(within(scope()).getByRole("button", { name: "Edit" })).toHaveFocus();
     await userEvent.click(screen.getByRole("button", { name: "Dispatch" }));
-    await waitFor(() => expect(sent(h)[0]?.[1]).toMatchObject({ repo: "/w/gol", repos: ["/w/gol/docs", "/w/gol/Site-B2C"] }));
+    await waitFor(() => expect(sent(h)[0]?.[1]).toMatchObject({ repo: "/w/suite", repos: ["/w/suite/login-api"] }));
+  });
+
+  it("the chooser closes on a click outside; Enter in its filter picks the first match, never dispatches", async () => {
+    const h = suite();
+    await pickSuite();
+    await userEvent.type(screen.getByLabelText("Goal"), "tidy");
+    await userEvent.click(within(scope()).getByRole("button", { name: "Choose repos…" }));
+    await userEvent.type(within(chooser()).getByRole("textbox", { name: "Filter repositories" }), "doc{Enter}");
+    expect(box("docs")).toBeChecked();
+    expect(sent(h)).toEqual([]);
+    await userEvent.click(screen.getByLabelText("Goal"));
+    expect(screen.queryByRole("dialog", { name: "Choose repos…" })).toBeNull();
+    expect(chips()).toEqual(["docs"]);
   });
 
   it("@agent <folder> on the one-line syntax targets the folder; a project picked again leaves it", async () => {
-    const h = gol({ "task.create": task("new"), "session.start": { boot: "booting" } });
-    await userEvent.type(screen.getByLabelText("Goal"), "@codex gol fix docs please");
-    expect(box("docs")).toBeChecked();
-    expect(screen.getByLabelText("Where the agent will work")).toHaveTextContent("→ gol · 1 repo ·");
+    const h = suite({ "task.create": task("new"), "session.start": { boot: "booting" } });
+    await userEvent.type(screen.getByLabelText("Goal"), "@codex suite fix docs please");
+    expect(chips()).toEqual(["docs"]);
+    expect(screen.getByLabelText("Where the agent will work")).toHaveTextContent("→ suite · 1 repo ·");
     await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
     await waitFor(() =>
-      expect(sent(h)[0]?.[1]).toMatchObject({ repo: "/w/gol", repos: ["/w/gol/docs"], agent: "codex", goal: "fix docs please" }),
+      expect(sent(h)[0]?.[1]).toMatchObject({ repo: "/w/suite", repos: ["/w/suite/docs"], agent: "codex", goal: "fix docs please" }),
     );
   });
 

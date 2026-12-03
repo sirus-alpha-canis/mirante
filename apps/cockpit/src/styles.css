@@ -429,10 +429,18 @@ kbd { background: var(--panel-3); border-radius: var(--r-sm); padding: 0 4px; co
 .picker-group .picker-name { flex: 1; }
 .picker-fold { width: 1em; flex: none; cursor: pointer; }
 /* A task across a folder's repos: which ones it may change. */
-.repo-checklist { border: none; margin: var(--s2) 0 0; padding: 0; min-width: 0; }
-.repo-checklist legend { color: var(--muted); padding: 0; margin-bottom: 4px; }
-.repo-check-list { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 14px; max-height: 9.5em; overflow: auto; }
-.repo-check { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.repo-scope { display: flex; align-items: center; flex-wrap: wrap; gap: 2px 4px; margin: var(--s2) 0 0; min-width: 0; font-size: var(--fs-sm); color: var(--muted); }
+.repo-scope .sep { color: var(--faint); padding: 0 2px; }
+.repo-scope-label { color: var(--muted); }
+.repo-scope-hint { color: var(--faint); font-style: italic; }
+.repo-chips { list-style: none; display: inline-flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; }
+.repo-chip { display: inline-flex; align-items: center; gap: 2px; max-width: 220px; padding: 0 0 0 6px; border-radius: var(--r); background: var(--panel-3); color: var(--text); }
+.repo-chip-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.repo-chip .att-x { width: 18px; height: 18px; }
+.help-tip { width: 18px; height: 18px; justify-content: center; padding: 0; border-radius: 50%; border: 1px solid var(--field-line); cursor: help; font-family: var(--sans); }
+.repo-chooser { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.repo-choose-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 220px; overflow: auto; }
+.repo-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); overflow-wrap: anywhere; }
 .repo-check-all { font-weight: 600; }
 .pause-setting { margin-top: 6px; }
 .pause-setting select { padding: 1px 4px; font-size: var(--fs-sm); max-width: 100%; }
