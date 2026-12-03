@@ -577,6 +577,22 @@ describe("Home (V3 group chat)", () => {
     expect(screen.queryByRole("complementary", { name: "Board" })).toBeNull();
   });
 
+  it("an idle task with no live session never reads as starting: it says it never started, or that its session ended", async () => {
+    const old = Date.now() - 23 * 86_400_000;
+    setup({}, [
+      task("c", { live: false, boot: null, lifecycle: "created", updated_at: old }),
+      task("e", { live: false, boot: null, status: "ended", updated_at: old }),
+    ]);
+    const inbox = screen.getByRole("main", { name: "Inbox" });
+    await userEvent.click(within(inbox).getByText(/^Idle \(2\)$/));
+    const created = within(inbox).getByRole("article", { name: "claude on feat/c" });
+    expect(created).toHaveTextContent("not started");
+    expect(created).not.toHaveTextContent("starting");
+    const ended = within(inbox).getByRole("article", { name: "claude on feat/e" });
+    expect(ended).toHaveTextContent("session ended");
+    expect(ended).not.toHaveTextContent("starting");
+  });
+
   it("a hidden project's tasks are left out of the inbox (until it is shown again)", async () => {
     const h = makeEnv({ "dna.status": { available: false } });
     h.load([task("n", { status: "needs_you" }), task("n2", { status: "needs_you", repo_path: "/repos/api" })]);

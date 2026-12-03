@@ -217,6 +217,13 @@ describe("Detail (V1 classic)", () => {
     expect(h.calls).toContainEqual(["session.resume", { task: "a" }]);
   });
 
+  it("a task whose session never started offers Start (it starts a fresh session)", async () => {
+    const h = setup({ "session.resume": {} }, [task("a", { live: false, boot: null, lifecycle: "created" })], []);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    expect(h.calls).toContainEqual(["session.resume", { task: "a" }]);
+  });
+
   it("a Claude permission with inline answers off is answered in the Terminal tab", async () => {
     setup({}, [task("a", { status: "needs_you" })], [ev(1, "a", "permission_requested", { permission_id: "p1", tool: "Bash", detail: "ls" })]);
     expect(screen.queryByRole("button", { name: "Allow once" })).toBeNull();

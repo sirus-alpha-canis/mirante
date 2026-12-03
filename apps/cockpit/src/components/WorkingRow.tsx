@@ -1,6 +1,6 @@
 import { memo } from "react";
 import { useSelect } from "../env";
-import { plainStep } from "../lib/feed";
+import { rowStep } from "../lib/feed";
 import { elapsed } from "../lib/inbox";
 import type { TaskView } from "../lib/protocol";
 import { useNow } from "../lib/useNow";
@@ -26,7 +26,8 @@ function turnStart(feed: FeedItem[] | undefined): number | undefined {
   return undefined;
 }
 
-/** A working task in one line: title · agent · elapsed · what it is doing, in plain words. */
+/** A working or idle task in one line: title · agent · elapsed · what it is doing, in plain
+ * words (or, with no live session, why there is none). */
 export const WorkingRow = memo(function WorkingRow({ t, onOpen }: { t: TaskView; onOpen(id: string): void }) {
   const step = useSelect((s) => lastStep(s.feed[t.id]));
   const since = useSelect((s) => turnStart(s.feed[t.id])) ?? t.updated_at;
@@ -39,7 +40,7 @@ export const WorkingRow = memo(function WorkingRow({ t, onOpen }: { t: TaskView;
         {t.title}
       </button>
       <span className="muted small">
-        @{t.agent} · {elapsed(now - since)} · {plainStep(step)}
+        @{t.agent} · {elapsed(now - since)} · {rowStep(t, step)}
       </span>
       <AutoModeBadge t={t} />
       <StatusPill column={col} />

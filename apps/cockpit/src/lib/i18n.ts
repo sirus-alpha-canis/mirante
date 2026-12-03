@@ -226,6 +226,11 @@ const en = {
   "step.searching": "searching the code",
   "step.using": "using {tool}",
   "step.working": "working",
+  // A Home row with no live session says why (never "starting").
+  "step.waiting": "waiting for a message",
+  "step.notStarted": "not started",
+  "step.ended": "session ended",
+  "detail.start": "Start",
   "inbox.now": "now",
   "inbox.min": "{m} min",
   "inbox.h": "{h} h",
@@ -1369,6 +1374,11 @@ const pt: Partial<Record<Key, string>> = {
   "step.searching": "buscando no código",
   "step.using": "usando {tool}",
   "step.working": "trabalhando",
+  // Uma linha da Home sem sessão viva diz por quê (nunca "começando").
+  "step.waiting": "aguardando uma mensagem",
+  "step.notStarted": "não iniciada",
+  "step.ended": "sessão encerrada",
+  "detail.start": "Iniciar",
   "inbox.now": "agora",
   "inbox.min": "{m} min",
   "inbox.h": "{h} h",

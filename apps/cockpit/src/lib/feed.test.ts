@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { FeedItem } from "../store/state";
 import { ev } from "../test/fixtures";
 import { feedItem, feedText } from "../store/state";
-import { collapseRepeats, describeRun, lastAnswer, plainStep, summarizeSteps } from "./feed";
+import { collapseRepeats, describeRun, lastAnswer, plainStep, rowStep, summarizeSteps } from "./feed";
+import { task } from "../test/fixtures";
 import { setLang } from "./i18n";
 
 let seq = 0;
@@ -77,6 +78,33 @@ describe("plainStep", () => {
     expect(plainStep(tool("Task", "explore"))).toBe("using Task");
     expect(plainStep(line("turn", "turn started", { phase: "started" }))).toBe("started a turn");
     expect(plainStep(undefined)).toBe("starting");
+  });
+});
+
+describe("rowStep", () => {
+  it("says starting only while a live session boots; a task with no live session says why", () => {
+    const read = tool("Read", "src/a.ts");
+    // Live: the step, else booting (starting) or up and waiting.
+    expect(rowStep(task("a", { status: "working" }), read)).toBe("reading a.ts");
+    expect(rowStep(task("a", { boot: "booting" }), undefined)).toBe("starting");
+    expect(rowStep(task("a", { status: "working" }), undefined)).toBe("starting");
+    expect(rowStep(task("a"), undefined)).toBe("waiting for a message");
+    // No live session: never "starting", whatever the feed holds.
+    expect(rowStep(task("a", { live: false, boot: null, lifecycle: "created" }), undefined)).toBe("not started");
+    expect(rowStep(task("a", { live: false, boot: null, status: "ended" }), read)).toBe("session ended");
+    expect(rowStep(task("a", { live: false, boot: null }), undefined)).toBe("session ended");
+    expect(rowStep(task("a", { live: false, boot: null, hibernated: true }), undefined)).toBe("hibernated");
+  });
+
+  it("reads in Portuguese", () => {
+    setLang("pt");
+    try {
+      expect(rowStep(task("a", { live: false, boot: null, lifecycle: "created" }), undefined)).toBe("não iniciada");
+      expect(rowStep(task("a", { live: false, boot: null, status: "ended" }), undefined)).toBe("sessão encerrada");
+      expect(rowStep(task("a"), undefined)).toBe("aguardando uma mensagem");
+    } finally {
+      setLang("en");
+    }
   });
 });
 

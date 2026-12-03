@@ -250,7 +250,7 @@ function Actions({ t }: { t: TaskView }) {
         // A hibernated session is resumed by Wake (below), which keeps the memory guard's mark.
         !isHibernated(t) && (
           <button className="btn btn-small" disabled={busy} onClick={() => run(M.sessionResume)}>
-            {tt("detail.resume")}
+            {tt(t.lifecycle === "created" ? "detail.start" : "detail.resume")}
           </button>
         )
       ) : confirmStop ? (

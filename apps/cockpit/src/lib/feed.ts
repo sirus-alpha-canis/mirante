@@ -3,6 +3,7 @@
 // without raw commands, and the agent's last answer. Pure functions over feed items; the
 // text they return is shown as text nodes only.
 import type { FeedItem } from "../store/state";
+import type { TaskView } from "./protocol";
 import { t, tn } from "./i18n";
 
 export interface Folded {
@@ -154,6 +155,18 @@ export function plainStep(i: FeedItem | undefined): string {
     default:
       return t("step.working");
   }
+}
+
+/** A Home row's state in a few plain words: the agent's step while a session is live (or
+ * "starting" while it boots); without a live session, why there is none (it never started,
+ * it ended, or it is hibernated) — never "starting" for a task nothing is running for. */
+export function rowStep(task: Pick<TaskView, "live" | "boot" | "status" | "lifecycle" | "hibernated">, step: FeedItem | undefined): string {
+  if (task.live || task.status === "working") {
+    if (step) return plainStep(step);
+    return t(task.boot === "booting" || task.status === "working" ? "step.starting" : "step.waiting");
+  }
+  if (task.hibernated) return t("badge.hibernated");
+  return t(task.lifecycle === "created" ? "step.notStarted" : "step.ended");
 }
 
 /** The agent's newest message (its answer once a turn ends), or null. */
