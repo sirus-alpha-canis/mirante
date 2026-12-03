@@ -81,7 +81,7 @@ Needs an Apple silicon Mac with Xcode, an iOS simulator runtime and Node 20+. Re
 first, then `pnpm tauri dev`.
 
 - [ ] **Install via the button.** **+ → Device** with serve-sim not installed: the checklist
-      shows serve-sim 0.1.49 missing and the exact `npm install --ignore-scripts …` command;
+      shows serve-sim 0.1.49 missing and the exact `npm ci --prefix ~/.mirante/tools --ignore-scripts …` command (a pinned lockfile);
       nothing installs until **Install serve-sim** is clicked; afterwards the checklist is
       replaced by the simulator picker, and `~/.mirante/tools/` holds serve-sim 0.1.49.
 - [ ] Missing Node or Xcode (try on a machine or PATH without one): it says so and offers
@@ -100,7 +100,7 @@ first, then `pnpm tauri dev`.
 - [ ] **Home / Lock / Volume.** Home goes to the home screen; Lock locks; Volume shows the
       volume HUD.
 - [ ] **Pause.** Switch to another pane tab or minimize the window: the stream closes
-      (CPU drops); back, it reconnects. A minute after the last viewer, `ps` shows no
+      (CPU drops); back, it reconnects. About 10 s after the last viewer, `ps` shows no
       serve-sim.
 - [ ] **Stop.** The memory panel lists serve-sim under helper programs with its memory;
       **Stop device stream** ends it (the tab says the stream ended, with **Reconnect**); the
@@ -108,7 +108,11 @@ first, then `pnpm tauri dev`.
 - [ ] **Loopback, no token.** `lsof -iTCP -sTCP:LISTEN -P | grep node` shows serve-sim on
       127.0.0.1 only. Spike S1 found its loopback endpoints need no token: any local process
       can reach that port while it runs (same as `xcrun simctl`, which agents can already
-      run). Its port and token never appear in the web inspector (no `device.stream_start`
-      reply reaches the page).
+      run). The token (in serve-sim's environment, not on its command line: `ps -ww` does
+      not show it) only matters off-box. Its control WebSocket checks no `Origin`: a web
+      page that guessed the port could send input while serve-sim runs (it runs only while
+      viewed plus 10 s); its HTTP replies carry no `Access-Control-Allow-Origin`, so a page
+      cannot read the stream. Its port and token never appear in the web inspector (no
+      `device.stream_start` reply reaches the page).
 - [ ] Archive the task while streaming: the stream ends and serve-sim stops after its grace
       period. Quit the daemon: serve-sim is gone with it.

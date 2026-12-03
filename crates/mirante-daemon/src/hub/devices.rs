@@ -658,6 +658,11 @@ pub fn node_major(version: &str) -> Option<u32> {
     version.trim().strip_prefix('v')?.split('.').next()?.parse().ok()
 }
 
+/// A `node --version` serve-sim runs on ([`NODE_MAJOR`]+).
+fn node_ok(version: &str) -> bool {
+    node_major(version).is_some_and(|m| m >= NODE_MAJOR)
+}
+
 /// A `package.json`'s `version`.
 fn package_version(dir: &Path) -> Option<String> {
     let f = std::fs::File::open(dir.join("package.json")).ok()?;
@@ -793,17 +798,13 @@ struct StartLine {
     url: Option<String>,
 }
 
-/// serve-sim's JSON start line: its port, when it is the one asked for (`requested`), or
-/// one above it (`-p` is a starting port that moves up past a taken one) with a loopback
-/// URL naming that same port.
+/// serve-sim's JSON start line: its port, the one asked for (`requested`) or above it
+/// (`-p` is a starting port that moves up past a taken one), with a loopback URL naming
+/// that same port (a line without one is refused).
 pub fn parse_start_line(line: &str, requested: u16) -> Option<std::result::Result<u16, String>> {
     let s: StartLine = serde_json::from_str(line.trim()).ok()?;
     let Some(url) = &s.url else {
-        return Some(if s.port == requested {
-            Ok(s.port)
-        } else {
-            Err(format!("serve-sim says port {} without a URL, not {requested}", s.port))
-        });
+        return Some(Err(format!("serve-sim says port {} without a URL", s.port)));
     };
     let authority = url.strip_prefix("http://").and_then(|r| r.split('/').next()).unwrap_or("");
     let (host, port) = authority.rsplit_once(':').unwrap_or((authority, ""));
@@ -891,12 +892,8 @@ impl Hub {
                 .is_some_and(|r| !r.is_empty());
         }
         if let Some(node) = &tools.node {
-            let env = [("HOME", self.person_home().to_string_lossy().into_owned()), ("PATH", tools.path())];
-            let v = run_capped(node, &["--version"], &env, QUICK)
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o).trim().to_string());
-            s.node =
-                ToolFound { found: v.as_deref().and_then(node_major).is_some_and(|m| m >= NODE_MAJOR), version: v };
+            let v = self.node_version(&tools, node).ok();
+            s.node = ToolFound { found: v.as_deref().is_some_and(node_ok), version: v };
         }
         let (pkg, other) = self.find_serve_sim();
         s.serve_sim.installed = pkg.is_some();
@@ -1006,7 +1003,12 @@ impl Hub {
         let env = [("HOME", self.person_home().to_string_lossy().into_owned()), ("PATH", tools.path())];
         let ran = run_capped(npm, &args, &env, INSTALL).map_err(|e| format!("npm ci failed: {e}"));
         if let Err(why) = ran.map(|_| ()).and_then(|()| verify_install(&prefix)) {
+            // Refused: nothing of this install stays (the whole tree, and what was written
+            // for npm), so a later start finds nothing to run.
             let _ = remove_nm();
+            for f in ["package.json", "package-lock.json", EMPTY_NPMRC] {
+                let _ = std::fs::remove_file(prefix.join(f));
+            }
             return Err(HubError::Conflict(why));
         }
         Ok(())
@@ -1094,40 +1096,52 @@ impl Hub {
             st.finish(Ok(()));
             drop(reservation);
         };
-        // A shutdown that began meanwhile killed what it found; this one too.
-        if self.is_shutting_down() {
-            self.close_all_devices();
-            return Err(HubError::Conflict("the daemon is shutting down".into()));
-        }
-        // An archive may have begun since the task check and let go of the task's streams
-        // before this one was in the registry: it sets the lifecycle under the state lock
-        // before letting go, so either this re-check sees it or the release found the stream.
-        if let Some(t) = &task {
-            let gone = match self.lock().store.get_task(t) {
-                Ok(t) if matches!(t.lifecycle, Lifecycle::Archived | Lifecycle::Archiving) => {
-                    Some(format!("task {} is archived", t.branch))
+        // An archive or a shutdown may have begun since the checks and let go of the streams
+        // (killed the serve-sims) before this one was in the registry. Both set their state
+        // (the lifecycle, the flag) under the state lock before letting go, so re-checked
+        // here under that lock, either this sees it or the release came after the insert and
+        // found the stream (as `shell.open` does).
+        let gone = {
+            let st = self.lock();
+            if self.is_shutting_down() {
+                Some((true, "the daemon is shutting down".to_string()))
+            } else {
+                match task.as_ref().map(|t| st.store.get_task(t)) {
+                    Some(Ok(t)) if matches!(t.lifecycle, Lifecycle::Archived | Lifecycle::Archiving) => {
+                        Some((false, format!("task {} is archived", t.branch)))
+                    }
+                    Some(Err(e)) => Some((false, e.to_string())),
+                    _ => None,
                 }
-                Ok(_) => None,
-                Err(e) => Some(e.to_string()),
-            };
-            if let Some(why) = gone {
-                let _ = self.device_stream_stop(&grant.stream);
-                return Err(HubError::Conflict(why));
             }
+        };
+        if let Some((shutdown, why)) = gone {
+            let _ = self.device_stream_stop(&grant.stream);
+            if shutdown {
+                // Its sweep may have run before this serve-sim was in the registry.
+                self.close_all_devices();
+            }
+            return Err(HubError::Conflict(why));
         }
         Ok(grant)
     }
 
-    /// node 20+, asked again right before serve-sim starts (it may have changed since
-    /// `device.setup`).
-    fn check_node(&self, tools: &DeviceTools, node: &Path) -> Result<()> {
+    /// `node --version`, run as `device.setup` and `device.stream_start` run it.
+    fn node_version(&self, tools: &DeviceTools, node: &Path) -> std::io::Result<String> {
         let env = [("HOME", self.person_home().to_string_lossy().into_owned()), ("PATH", tools.path())];
-        let v = run_capped(node, &["--version"], &env, QUICK)
-            .map(|o| String::from_utf8_lossy(&o).trim().to_string())
-            .map_err(|e| HubError::Conflict(format!("node --version failed: {e}")))?;
-        match node_major(&v) {
-            Some(m) if m >= NODE_MAJOR => Ok(()),
-            _ => Err(HubError::Conflict(format!("serve-sim needs Node {NODE_MAJOR}+, found {v:?}"))),
+        run_capped(node, &["--version"], &env, QUICK).map(|o| String::from_utf8_lossy(&o).trim().to_string())
+    }
+
+    /// node 20+, the check `device.setup` makes, asked again right before serve-sim starts
+    /// (node may have changed since).
+    fn check_node(&self, tools: &DeviceTools, node: &Path) -> Result<()> {
+        let v = self
+            .node_version(tools, node)
+            .map_err(|e| HubError::Conflict(format!("serve-sim needs Node {NODE_MAJOR}+: node --version failed: {e}")))?;
+        if node_ok(&v) {
+            Ok(())
+        } else {
+            Err(HubError::Conflict(format!("serve-sim needs Node {NODE_MAJOR}+, found {v:?}")))
         }
     }
 
@@ -1406,7 +1420,8 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
     }
 
     fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Generous: a loaded machine (the whole workspace's tests at once) is slow to spawn.
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !f() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             std::thread::sleep(Duration::from_millis(20));
@@ -1713,6 +1728,11 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
         assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains("Node 20")), "{r:?}");
         assert!(records(&fake, "args").is_empty(), "serve-sim ran");
         assert!(k.hub.devices().starting.is_empty());
+        // A node that does not answer is refused the same way.
+        script(&fake.join("old-node"), "exit 1\n");
+        let r = start(&k, BOOTED);
+        assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains("Node 20")), "{r:?}");
+        assert!(records(&fake, "args").is_empty(), "serve-sim ran");
     }
 
     #[test]
@@ -1726,6 +1746,19 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
         assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains("archived")), "{r:?}");
         assert!(k.hub.devices().streams.is_empty());
         wait_for("its serve-sim to stop after the grace period", || k.hub.device_servers().is_empty());
+    }
+
+    #[test]
+    fn a_start_racing_shutdown_leaves_no_stream() {
+        // The shutdown begins after the first check: the start re-checks under the state
+        // lock after its insert, lets go of its stream and the serve-sim it started.
+        let (k, _fake) = kit(true);
+        k.hub.devices().after_check = Some(Box::new(|h: &Hub| h.shutdown()));
+        let r = start(&k, BOOTED);
+        assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains("shutting down")), "{r:?}");
+        assert!(k.hub.devices().streams.is_empty(), "the stream outlived the shutdown");
+        assert!(k.hub.device_servers().is_empty(), "serve-sim outlived the shutdown");
+        assert!(k.hub.devices().starting.is_empty());
     }
 
     #[test]
@@ -1761,7 +1794,7 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
         assert!(matches!(p(r#"{"port":4100,"url":"http://192.168.1.9:4100"}"#), Some(Err(_))));
         assert_eq!(p("serve-sim starting…"), None);
         // The port asked for, or one above it with a URL naming it; nothing else.
-        assert_eq!(p(r#"{"port":4100}"#), Some(Ok(4100)));
+        assert!(matches!(p(r#"{"port":4100}"#), Some(Err(_))), "a URL is required");
         assert!(matches!(p(r#"{"port":4101}"#), Some(Err(_))));
         assert_eq!(p(r#"{"port":4102,"url":"http://127.0.0.1:4102"}"#), Some(Ok(4102)));
         assert!(matches!(p(r#"{"port":4099,"url":"http://127.0.0.1:4099"}"#), Some(Err(_))));
@@ -1846,8 +1879,11 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
         let refused = |k: &Kit, what: &str| {
             let r = k.hub.device_tool_install();
             assert!(matches!(r, Err(HubError::Conflict(ref m)) if m.contains(what)), "{r:?}");
-            // The whole node_modules goes, not only serve-sim.
+            // The whole node_modules goes, not only serve-sim, and what was written for npm.
             assert!(!tools.join("node_modules").exists());
+            for f in ["package.json", "package-lock.json", EMPTY_NPMRC] {
+                assert!(!tools.join(f).exists(), "{f} left after a refused install");
+            }
             assert!(!k.hub.device_setup().unwrap().serve_sim.installed);
         };
         // serve-sim's integrity, a dependency's version, an extra package, a dependency's
