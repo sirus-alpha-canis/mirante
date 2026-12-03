@@ -180,8 +180,8 @@ crate and the app share one version. How a release is cut: [RELEASING.md](RELEAS
     migration 0013.
 
 - **Tasks across several repositories of a folder.** A folder added to Projects (a group,
-  e.g. "gol (25)") is now a dispatch target: its row in the Repository picker, or
-  `@claude gol <goal>`. A checklist under the field picks the repositories the task may
+  e.g. "acme (25)") is now a dispatch target: its row in the Repository picker, or
+  `@claude acme <goal>`. A checklist under the field picks the repositories the task may
   change (the ones the goal names are pre-checked; Select all). Each gets a worktree on one
   branch under `~/.mirante/worktrees/_workspaces/<slug>/`, where the agent runs;
   `MIRANTE_WORKSPACE.md` (also as `AGENTS.md`, and imported by `CLAUDE.md`) lists them and
@@ -190,7 +190,7 @@ crate and the app share one version. How a release is cut: [RELEASING.md](RELEAS
   repository; the Diff tab and the turn card show them with an Open PR each; archive
   removes every worktree or refuses naming each dirty one. Repositories of different
   clients get no skills and no repo memory. CLI: `mirante new <folder> --repos a,b` or
-  `--all`; `mirante ls` shows "(gol: Site-B2C, bff-flight)". Store migration 0010.
+  `--all`; `mirante ls` shows "(acme: web-shop, api-gateway)". Store migration 0010.
   The folder is the agent's working directory, so Mirante never follows a `<repo>` swapped
   for a symlink (reads, diffs, archive and removal refuse it), refuses `/`, your home or a
   folder holding Mirante's own as a projects folder, gives Claude one read rule per
@@ -255,7 +255,7 @@ crate and the app share one version. How a release is cut: [RELEASING.md](RELEAS
   word, any case), and the branch is named by Mirante from the goal (`mirante/<slug>`,
   `-2`, `-3`… when taken) unless typed as `project/branch`. A word with a `/` that names no
   project is part of the goal. The agent and repository chips stay usable in `@` mode (the
-  agent chip follows the `@` word) and a hint shows the target (`→ Site-B2C · ⎇
+  agent chip follows the `@` word) and a hint shows the target (`→ web-shop · ⎇
   mirante/…`, branch editable). With no repository at all the form says "Pick a
   repository". The CLI's `mirante new` already names the branch when `--branch` is left out.
 

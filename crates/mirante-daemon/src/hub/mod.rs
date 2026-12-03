@@ -1874,11 +1874,11 @@ mod workspace_tests {
         assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
     }
 
-    /// `<test dir>/gol` holding `Site-B2C`, `bff-flight` and `docs`, each with `origin` at
+    /// `<test dir>/acme` holding `web-shop`, `api-gateway` and `docs`, each with `origin` at
     /// `owners[i]`'s GitHub (or none).
     fn group(k: &Kit, owners: [Option<&str>; 3]) -> PathBuf {
-        let g = k.dir.path().join("gol");
-        for (name, owner) in ["Site-B2C", "bff-flight", "docs"].into_iter().zip(owners) {
+        let g = k.dir.path().join("acme");
+        for (name, owner) in ["web-shop", "api-gateway", "docs"].into_iter().zip(owners) {
             let r = g.join(name);
             std::fs::create_dir_all(&r).unwrap();
             git(&r, &["init", "-q", "-b", "main"]);
@@ -1900,7 +1900,7 @@ mod workspace_tests {
             agent: AgentKind::Claude,
             branch: branch.into(),
             base: base.map(String::from),
-            goal: "change Site-B2C and bff-flight".into(),
+            goal: "change web-shop and api-gateway".into(),
             title: None,
         })
     }
@@ -1908,19 +1908,19 @@ mod workspace_tests {
     #[test]
     fn a_task_across_repos_runs_in_its_workspace_with_one_worktree_per_selected_repo() {
         let k = Kit::new();
-        let g = group(&k, [Some("gol-sa"), Some("gol-sa"), Some("gol-sa")]);
-        let v = create(&k, &g, &["Site-B2C", "bff-flight"], "mirante/login", Some("HEAD")).unwrap();
+        let g = group(&k, [Some("acme"), Some("acme"), Some("acme")]);
+        let v = create(&k, &g, &["web-shop", "api-gateway"], "mirante/login", Some("HEAD")).unwrap();
         let ws = PathBuf::from(v.task.workspace_path.clone().expect("a workspace task"));
         assert_eq!(v.task.group_path.as_deref(), Some(g.to_str().unwrap()));
         assert_eq!(ws, k.hub.paths().worktrees().join("_workspaces/login"));
         let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["Site-B2C", "bff-flight"]);
+        assert_eq!(names, ["web-shop", "api-gateway"]);
         // The primary is the task's repo and worktree: DNA, rules and skills read it.
-        assert_eq!(v.task.repo_path, g.join("Site-B2C").to_str().unwrap());
+        assert_eq!(v.task.repo_path, g.join("web-shop").to_str().unwrap());
         assert_eq!(v.task.worktree_path, v.repos[0].worktree_path);
         assert!(v.origin.is_some(), "one client: the primary fixes the origin");
         let text = std::fs::read_to_string(ws.join("MIRANTE_WORKSPACE.md")).unwrap();
-        assert!(text.contains("**bff-flight**") && text.contains("docs"), "{text}");
+        assert!(text.contains("**api-gateway**") && text.contains("docs"), "{text}");
         // Listed and fetched with its repos.
         assert_eq!(k.hub.get_task(&v.task.id).unwrap().repos, v.repos);
         assert_eq!(k.hub.list_tasks(false).unwrap()[0].repos.len(), 2);
@@ -1939,7 +1939,7 @@ mod workspace_tests {
         std::fs::write(Path::new(&v.repos[1].worktree_path).join("wip.txt"), "x\n").unwrap();
         let d = k.hub.task_diff(&v.task.id).unwrap();
         assert_eq!(d.repos.len(), 2);
-        assert_eq!((d.repos[0].name.as_str(), d.repos[0].diff.files.len()), ("Site-B2C", 1));
+        assert_eq!((d.repos[0].name.as_str(), d.repos[0].diff.files.len()), ("web-shop", 1));
         assert_eq!(d.repos[1].diff.untracked, ["wip.txt"]);
         assert_eq!(d.files, d.repos[0].diff.files, "the top level is the primary's");
         assert!(d.repos[0]
@@ -1947,14 +1947,14 @@ mod workspace_tests {
             .compare_url
             .as_deref()
             .unwrap()
-            .contains("gol-sa/Site-B2C/compare/main...mirante/login"));
-        assert!(d.repos[1].diff.compare_url.as_deref().unwrap().contains("gol-sa/bff-flight/compare/"));
+            .contains("acme/web-shop/compare/main...mirante/login"));
+        assert!(d.repos[1].diff.compare_url.as_deref().unwrap().contains("acme/api-gateway/compare/"));
 
-        // Archive: refused while bff-flight is dirty, naming it; nothing removed.
+        // Archive: refused while api-gateway is dirty, naming it; nothing removed.
         let e = k.hub.archive(&v.task.id).unwrap_err();
         assert_eq!(RpcError::from(e).code, code::CONFLICT);
         let msg = k.hub.lock().store.task_events(&v.task.id).unwrap().last().unwrap().payload["error"].to_string();
-        assert!(msg.contains("bff-flight") && !msg.contains("Site-B2C,"), "{msg}");
+        assert!(msg.contains("api-gateway") && !msg.contains("web-shop,"), "{msg}");
         assert_eq!(k.hub.get_task(&v.task.id).unwrap().task.lifecycle, Lifecycle::Active);
         assert!(site.exists());
         std::fs::remove_file(Path::new(&v.repos[1].worktree_path).join("wip.txt")).unwrap();
@@ -1974,20 +1974,20 @@ mod workspace_tests {
     #[test]
     fn read_only_repos_are_the_other_checkouts_of_the_same_tenant_only() {
         let k = Kit::new();
-        let g = group(&k, [Some("gol-sa"), Some("acme"), Some("gol-sa")]);
+        let g = group(&k, [Some("acme"), Some("globex"), Some("acme")]);
         // A fourth repo of the task's tenant, and a plain file in the folder.
         let extra = g.join("infra");
         std::fs::create_dir_all(&extra).unwrap();
         git(&extra, &["init", "-q", "-b", "main"]);
         git(&extra, &["commit", "-q", "--allow-empty", "-m", "i"]);
-        git(&extra, &["remote", "add", "origin", "git@github.com:gol-sa/infra.git"]);
+        git(&extra, &["remote", "add", "origin", "git@github.com:acme/infra.git"]);
         std::fs::write(g.join(".env"), "TOKEN=x\n").unwrap();
-        let v = create(&k, &g, &["Site-B2C"], "mirante/ro", Some("HEAD")).unwrap();
+        let v = create(&k, &g, &["web-shop"], "mirante/ro", Some("HEAD")).unwrap();
         let ro = k.hub.read_only_repos(&v.task);
-        assert_eq!(ro, [g.join("docs"), g.join("infra")], "bff-flight is another client's");
+        assert_eq!(ro, [g.join("docs"), g.join("infra")], "api-gateway is another client's");
         assert!(!ro.contains(&g), "never the folder itself");
         // The task's repos of two tenants: no repo is readable without asking.
-        let mixed = create(&k, &g, &["Site-B2C", "bff-flight"], "mirante/mx", Some("HEAD")).unwrap();
+        let mixed = create(&k, &g, &["web-shop", "api-gateway"], "mirante/mx", Some("HEAD")).unwrap();
         assert_eq!(k.hub.read_only_repos(&mixed.task), Vec::<PathBuf>::new());
     }
 
@@ -1995,8 +1995,8 @@ mod workspace_tests {
     #[test]
     fn a_session_starts_with_the_workspace_files_as_mirante_wrote_them() {
         let k = Kit::new();
-        let g = group(&k, [Some("gol-sa"), Some("gol-sa"), Some("gol-sa")]);
-        let v = create(&k, &g, &["Site-B2C"], "mirante/m5", Some("HEAD")).unwrap();
+        let g = group(&k, [Some("acme"), Some("acme"), Some("acme")]);
+        let v = create(&k, &g, &["web-shop"], "mirante/m5", Some("HEAD")).unwrap();
         let ws = PathBuf::from(v.task.workspace_path.clone().unwrap());
         let claude = ws.join("CLAUDE.md");
         std::fs::remove_file(&claude).unwrap();
@@ -2013,9 +2013,9 @@ mod workspace_tests {
     #[test]
     fn repos_of_different_clients_get_no_skills_and_no_repo_memory() {
         let k = Kit::new();
-        let g = group(&k, [Some("gol-sa"), Some("acme"), None]);
+        let g = group(&k, [Some("acme"), Some("globex"), None]);
         *k.factory.mcp_bin.lock().unwrap() = Some(PathBuf::from("/bin/true"));
-        let v = create(&k, &g, &["Site-B2C", "bff-flight"], "mirante/x", Some("HEAD")).unwrap();
+        let v = create(&k, &g, &["web-shop", "api-gateway"], "mirante/x", Some("HEAD")).unwrap();
         assert!(v.origin.is_none());
         let ev = k.hub.lock().store.task_events(&v.task.id).unwrap();
         let e = ev.iter().find(|e| e.kind == "workspace_tenants").expect("said why");
@@ -2023,11 +2023,11 @@ mod workspace_tests {
         assert!(k.hub.workspace_mixed(&v.task).is_some());
         // Even with the primary's memory on, none is given.
         let site =
-            mirante_ipc::types::DnaRef { repo: Some(g.join("Site-B2C").to_string_lossy().into_owned()), task: None };
+            mirante_ipc::types::DnaRef { repo: Some(g.join("web-shop").to_string_lossy().into_owned()), task: None };
         k.hub.dna_enable(&site, &dna::Caller::Person).unwrap();
         assert_eq!(k.hub.memory_server_for(&v.task), None);
         // One client: memory follows the primary as for any task.
-        let same = create(&k, &g, &["Site-B2C"], "mirante/y", Some("HEAD")).unwrap();
+        let same = create(&k, &g, &["web-shop"], "mirante/y", Some("HEAD")).unwrap();
         assert!(k.hub.workspace_mixed(&same.task).is_none());
         // Review I6: repos that cannot be read fail closed (as mixed: nothing is given).
         let gone = CoreError::NotFound { kind: "task", id: "x".into() };
@@ -2051,7 +2051,7 @@ mod workspace_tests {
         // A group that is a file, a relative group.
         let mut p = CreateTask {
             group: None,
-            repo: "gol".into(),
+            repo: "acme".into(),
             repos: vec![g.join("docs").to_string_lossy().into_owned()],
             agent: AgentKind::Claude,
             branch: "mirante/a".into(),
@@ -2064,7 +2064,7 @@ mod workspace_tests {
         assert_eq!(RpcError::from(k.hub.create_task(p).unwrap_err()).code, code::INVALID_PARAMS);
         // The branch exists in one repo: refused in the words the clients rename on.
         git(&g.join("docs"), &["branch", "mirante/b"]);
-        let e = code_of(create(&k, &g, &["Site-B2C", "docs"], "mirante/b", Some("HEAD")));
+        let e = code_of(create(&k, &g, &["web-shop", "docs"], "mirante/b", Some("HEAD")));
         assert_eq!(e.code, code::INVALID_PARAMS);
         assert!(e.message.contains("branch already exists in docs"), "{}", e.message);
         assert!(!k.hub.paths().worktrees().join("_workspaces/b").exists());
@@ -2075,7 +2075,7 @@ mod workspace_tests {
     fn recovery_counts_every_repo_worktree_as_owned_and_finishes_an_interrupted_archive() {
         let k = Kit::new();
         let g = group(&k, [None, None, None]);
-        let v = create(&k, &g, &["Site-B2C", "docs"], "mirante/r", None).unwrap();
+        let v = create(&k, &g, &["web-shop", "docs"], "mirante/r", None).unwrap();
         let r = k.hub.recover().unwrap();
         assert!(r.orphan_worktrees.is_empty(), "{:?}", r.orphan_worktrees);
         k.hub.lock().store.transition_lifecycle(&v.task.id, Lifecycle::Archiving).unwrap();

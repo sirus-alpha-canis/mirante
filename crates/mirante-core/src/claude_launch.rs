@@ -642,15 +642,15 @@ mod tests {
     /// each with deny rules for the files that hold credentials.
     #[test]
     fn read_only_repos_are_one_rule_each_with_their_secrets_denied() {
-        let repos = [PathBuf::from("/Users/p/gol/docs"), PathBuf::from("/Users/p/gol/my repo/")];
+        let repos = [PathBuf::from("/Users/p/acme/docs"), PathBuf::from("/Users/p/acme/my repo/")];
         let (allow, deny) = read_only_rules(&repos);
-        assert_eq!(allow, ["Read(//Users/p/gol/docs/**)", "Read(//Users/p/gol/my repo/**)"]);
-        assert!(!allow.iter().any(|r| r == "Read(//Users/p/gol/**)"), "never the folder");
+        assert_eq!(allow, ["Read(//Users/p/acme/docs/**)", "Read(//Users/p/acme/my repo/**)"]);
+        assert!(!allow.iter().any(|r| r == "Read(//Users/p/acme/**)"), "never the folder");
         for d in ["**/.env", "**/.env.*", "**/*.pem", "**/*.key", "**/.git/**"] {
-            assert!(deny.contains(&format!("Read(//Users/p/gol/docs/{d})")), "{d}: {deny:?}");
+            assert!(deny.contains(&format!("Read(//Users/p/acme/docs/{d})")), "{d}: {deny:?}");
         }
         assert_eq!(deny.len(), 10);
-        for bad in ["gol", "/a/(x)", "/a/*", "/a/b\nc", "/a/\"q", "/a/#x", "/"] {
+        for bad in ["acme", "/a/(x)", "/a/*", "/a/b\nc", "/a/\"q", "/a/#x", "/"] {
             assert_eq!(read_only_rules(&[PathBuf::from(bad)]), (vec![], vec![]), "{bad:?}");
         }
         let s = settings_json("/h", &allow, &deny);

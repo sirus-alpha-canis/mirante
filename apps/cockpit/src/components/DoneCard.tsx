@@ -48,7 +48,7 @@ export function DoneCard({ taskId, version, onOpen }: { taskId: string; version:
     setOpenError(false);
     openUrl(u).catch(() => setOpenError(true));
   };
-  // A task across several repos: one line per repo ("Site-B2C: 3 files changed, +40 −2"),
+  // A task across several repos: one line per repo ("web-shop: 3 files changed, +40 −2"),
   // each with its own Open PR.
   if (d.diff.repos?.length) {
     return (

@@ -26,23 +26,23 @@ import {
 const known = [
   { name: "shop", path: "/a/shop" },
   { name: "api", path: "/a/api" },
-  { name: "Site-B2C", path: "/w/Site-B2C" },
+  { name: "web-shop", path: "/w/web-shop" },
 ];
 const parse = (input: string) => parseDispatch(input, known);
 
 describe("a folder (group) as the target", () => {
-  const groups = [{ name: "gol" }];
+  const groups = [{ name: "acme" }];
   it("@agent <folder> <goal> names the group; a project of that name wins", () => {
-    expect(parseDispatch("@claude gol change Site-B2C", known, groups)).toEqual({
+    expect(parseDispatch("@claude acme change web-shop", known, groups)).toEqual({
       ok: true,
-      value: { agent: "claude", repo: null, group: "gol", branch: "", goal: "change Site-B2C" },
+      value: { agent: "claude", repo: null, group: "acme", branch: "", goal: "change web-shop" },
     });
-    expect(parseDispatch("@codex GOL/feat/x go", known, groups)).toEqual({
+    expect(parseDispatch("@codex ACME/feat/x go", known, groups)).toEqual({
       ok: true,
-      value: { agent: "codex", repo: null, group: "gol", branch: "feat/x", goal: "go" },
+      value: { agent: "codex", repo: null, group: "acme", branch: "feat/x", goal: "go" },
     });
     expect(parseDispatch("@claude shop go", known, [{ name: "shop" }])).toMatchObject({ ok: true, value: { repo: "shop", group: null } });
-    expect(parseDispatch("@claude gol go", known)).toMatchObject({ ok: true, value: { group: null, goal: "gol go" } });
+    expect(parseDispatch("@claude acme go", known)).toMatchObject({ ok: true, value: { group: null, goal: "acme go" } });
   });
 
   it("pre-checks the repos the goal names, whole words only, in the goal's order", () => {
@@ -69,24 +69,24 @@ describe("a folder (group) as the target", () => {
   });
 
   it("suggests folders after the agent, after the projects", () => {
-    const s = suggest("@claude g", 9, [{ name: "shop", path: "/r/shop" }], [{ name: "gol", path: "/w/gol" }]);
-    expect(s?.items.map((i) => i.label)).toEqual(["gol"]);
+    const s = suggest("@claude a", 9, [{ name: "shop", path: "/r/shop" }], [{ name: "acme", path: "/w/acme" }]);
+    expect(s?.items.map((i) => i.label)).toEqual(["acme"]);
   });
 });
 
 describe("parseDispatch", () => {
   it("@agent then the goal: the repo is the toolbar's, the branch is named by Mirante (the founder's input)", () => {
-    const input = "@claude Ao buscar um voo na cultura Colombia, o preço aparece em reais indevidamente";
+    const input = "@claude Ao abrir o carrinho na loja em espanhol, o preço aparece em reais indevidamente";
     expect(parse(input)).toEqual({
       ok: true,
-      value: { agent: "claude", repo: null, group: null, branch: "", goal: "Ao buscar um voo na cultura Colombia, o preço aparece em reais indevidamente" },
+      value: { agent: "claude", repo: null, group: null, branch: "", goal: "Ao abrir o carrinho na loja em espanhol, o preço aparece em reais indevidamente" },
     });
     expect(parse("@codex corrigir o login")).toEqual({ ok: true, value: { agent: "codex", repo: null, group: null, branch: "", goal: "corrigir o login" } });
   });
 
   it("@agent, a known project name (any case), then the goal: that repo, branch named by Mirante", () => {
     expect(parse("@claude shop fix the login")).toEqual({ ok: true, value: { agent: "claude", repo: "shop", group: null, branch: "", goal: "fix the login" } });
-    expect(parse("@codex site-b2c corrigir o preço")).toEqual({ ok: true, value: { agent: "codex", repo: "Site-B2C", group: null, branch: "", goal: "corrigir o preço" } });
+    expect(parse("@codex Web-Shop corrigir o preço")).toEqual({ ok: true, value: { agent: "codex", repo: "web-shop", group: null, branch: "", goal: "corrigir o preço" } });
   });
 
   it("@agent project/branch goal: as before, a branch with slashes and a multi-word goal", () => {
@@ -142,20 +142,20 @@ describe("parseDispatch", () => {
 
 describe("dispatchRepo", () => {
   it("the @ line's project, else the toolbar's; with neither, 'Pick a repository'", () => {
-    expect(dispatchRepo("shop", "/w/Site-B2C", known)).toEqual({ ok: true, path: "/a/shop" });
-    expect(dispatchRepo(null, "/w/Site-B2C", known)).toEqual({ ok: true, path: "/w/Site-B2C" });
+    expect(dispatchRepo("shop", "/w/web-shop", known)).toEqual({ ok: true, path: "/a/shop" });
+    expect(dispatchRepo(null, "/w/web-shop", known)).toEqual({ ok: true, path: "/w/web-shop" });
     expect(dispatchRepo(null, null, known)).toEqual({ ok: false, error: "Pick a repository", pick: true });
   });
 });
 
 describe("the auto branch for an @ line", () => {
   it("is mirante/<slug of the goal>, accents folded, -2 when taken", () => {
-    const r = parse("@claude Ao buscar um voo na cultura Colombia, o preço aparece em reais indevidamente");
+    const r = parse("@claude Ao abrir o carrinho na loja em espanhol, o preço aparece em reais indevidamente");
     if (!r.ok) throw new Error(r.error);
-    expect(branchFromGoal(r.value.goal)).toBe("mirante/ao-buscar-um-voo-na-cultura-colombia-o");
+    expect(branchFromGoal(r.value.goal)).toBe("mirante/ao-abrir-o-carrinho-na-loja-em-espanhol");
     expect(branchFromGoal("Corrigir a exibição do preço")).toBe("mirante/corrigir-a-exibicao-do-preco");
-    expect(nextFreeBranch(branchFromGoal(r.value.goal), new Set(["mirante/ao-buscar-um-voo-na-cultura-colombia-o"]))).toBe(
-      "mirante/ao-buscar-um-voo-na-cultura-colombia-o-2",
+    expect(nextFreeBranch(branchFromGoal(r.value.goal), new Set(["mirante/ao-abrir-o-carrinho-na-loja-em-espanhol"]))).toBe(
+      "mirante/ao-abrir-o-carrinho-na-loja-em-espanhol-2",
     );
   });
 });

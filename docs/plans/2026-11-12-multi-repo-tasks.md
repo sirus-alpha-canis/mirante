@@ -1,24 +1,24 @@
 # Multi-repo tasks (workspace tasks)
 
-**Ask (founder):** "I need to be able to select the GOL folder, because I want to work on all
-the projects inside it, and tell the agent e.g. 'here are Site-B2C etc. that you need to
+**Ask (founder):** "I need to be able to select the ACME folder, because I want to work on all
+the projects inside it, and tell the agent e.g. 'here are web-shop etc. that you need to
 change'." Until now a task targets one git checkout (one worktree per task). Projects added
-from a folder show as a group ("gol (25)") in the rail and the repository picker, but a group
+from a folder show as a group ("acme (25)") in the rail and the repository picker, but a group
 could not be a dispatch target.
 
 ## Decisions
 
 1. **A group (the folder) is a target; the person picks which repos the task may change.**
-   `@claude gol <goal>` or picking "gol (25)" in the Repository chip targets the group. The
+   `@claude acme <goal>` or picking "acme (25)" in the Repository chip targets the group. The
    composer then shows a checklist of the group's repos. Default: nothing checked, except the
-   repos whose names appear in the goal ("change Site-B2C and bff-flight" pre-checks both),
+   repos whose names appear in the goal ("change web-shop and api-gateway" pre-checks both),
    plus "Select all". Nothing checked: the send is refused with a reason.
 2. **Selected repos get worktrees; the other repos of the group are read-only.** Each selected
    repo gets its own worktree, all on one branch name. The agent is told where the others are
    (their checkout paths) and that they are for reading only. Why not give every repo a
    worktree: 25 checkouts per task cost disk and time, and the diff/PR surface should be
-   what the person meant to change. Why not hide them: cross-repo work ("make bff-flight
-   match what Site-B2C calls") needs to read the neighbours.
+   what the person meant to change. Why not hide them: cross-repo work ("make api-gateway
+   match what web-shop calls") needs to read the neighbours.
    - Claude: the group folder is pre-allowed for reading with a permission rule
      (`Read(//<group>/**)`, which Claude also applies to Grep and Glob). Writes outside the
      workspace ask the person (Mirante starts Claude in manual mode), as before.
@@ -46,7 +46,7 @@ could not be a dispatch target.
    resolve to different tenants (normalized origin owners), no origin is recorded (the
    existing fail-closed path: no skills), the repo memory server is not given, and a
    `workspace_tenants` event says so ("skills and repo memory are off: the repos belong to
-   gol-sa, acme"). Same tenant: skills and memory follow the primary.
+   acme, globex"). Same tenant: skills and memory follow the primary.
 7. **No new RPC methods.** `task.create` gains `repos: [paths]` (the group folder goes in the
    existing `repo`); `task.diff` gains `repos: [sections]`. `access.rs`, the bridge allowlist
    and `security.test.ts` stay as they are.
@@ -70,11 +70,11 @@ Migration `0010_workspace_tasks.sql`:
 // task.create — single repo (unchanged)
 { "repo": "/src/shop", "agent": "claude", "branch": "mirante/x", "base": "HEAD", "goal": "…" }
 // task.create — workspace task
-{ "repo": "/src/gol", "repos": ["/src/gol/Site-B2C", "/src/gol/bff-flight"],
+{ "repo": "/src/acme", "repos": ["/src/acme/web-shop", "/src/acme/api-gateway"],
   "agent": "claude", "branch": "mirante/x", "base": "HEAD", "goal": "…" }
 // task.diff result for a workspace task: the primary's diff at the top level (older
 // clients see it), and one section per repo
-{ "base": "main", …, "repos": [ { "name": "Site-B2C", "repo": "/src/gol/Site-B2C",
+{ "base": "main", …, "repos": [ { "name": "web-shop", "repo": "/src/acme/web-shop",
   "base": "main", "files": [...], "compare_url": "…", … }, … ] }
 ```
 
@@ -108,10 +108,10 @@ repository": a clear failure, nothing created.
 ## Clients
 
 - **CLI:** `mirante new <folder> --repos a,b "goal"` (names or paths under the folder) or
-  `--all`; `mirante ls` shows `gol: Site-B2C, bff-flight` in the repo column.
+  `--all`; `mirante ls` shows `acme: web-shop, api-gateway` in the repo column.
 - **Cockpit:** group rows in the repo picker are selectable (the arrow folds); `@agent
   <group>` on the one-line syntax; the checklist under the composer; hint
-  `→ gol · 2 repos · mirante/<slug>`; Detail header lists the repos; the Diff tab and the
+  `→ acme · 2 repos · mirante/<slug>`; Detail header lists the repos; the Diff tab and the
   Done card show one section per repo, each with its own Open PR link.
 
 ## Risks
@@ -125,22 +125,22 @@ repository": a clear failure, nothing created.
 ## Verified live (2026-11-12, Codex 0.167.0, Claude Code 2.1.285)
 
 In a throwaway folder under `$HOME` (not `/tmp`, which Codex's sandbox always allows) laid
-out like a workspace (`gol/{A,B,C}`, worktrees of A and B under `_workspaces/x/`):
+out like a workspace (`acme/{A,B,C}`, worktrees of A and B under `_workspaces/x/`):
 
 - `codex sandbox -P :workspace -C _workspaces/x` (the `workspace-write` policy Mirante
   sets): writes into `A/`, `B/` and a new `B/src/deep/` succeed; writes into the read-only
-  repo `gol/C` and into A's main checkout are refused; reading `gol/C` works; `git add` in
-  `A/` fails on `gol/A/.git/worktrees/A/index.lock` (the commit caveat above).
+  repo `acme/C` and into A's main checkout are refused; reading `acme/C` works; `git add` in
+  `A/` fails on `acme/A/.git/worktrees/A/index.lock` (the commit caveat above).
 - `claude -p` in `_workspaces/x` with `acceptEdits`: Write into `A/hello.txt` and
-  `B/sub/hello.txt` succeeds, into `gol/C/hello.txt` is denied. With the
-  `Read(//…/gol/**)` rule in `--settings`, reading `gol/C/NOTES.md` works in `default`
+  `B/sub/hello.txt` succeeds, into `acme/C/hello.txt` is denied. With the
+  `Read(//…/acme/**)` rule in `--settings`, reading `acme/C/NOTES.md` works in `default`
   mode; without it the read is denied.
 - `CLAUDE.md` = `@MIRANTE_WORKSPACE.md` in the cwd: Claude has the file's text in its
   instructions. `AGENTS.md` in the cwd (not a git repo, `codex exec
   --skip-git-repo-check`): Codex has it too.
 
 - A full run through the release daemon (isolated `MIRANTE_HOME`) with the real Codex:
-  `mirante new <folder> --repos Site-B2C,bff-flight --agent codex "Create NOTE.txt … in
+  `mirante new <folder> --repos web-shop,api-gateway --agent codex "Create NOTE.txt … in
   both"` → Codex wrote `NOTE.txt` in both worktrees without asking and left `docs` alone;
   `mirante ls` showed the repos; `archive` refused naming both repos, then (files removed)
   archived, workspace folder gone, branches kept.

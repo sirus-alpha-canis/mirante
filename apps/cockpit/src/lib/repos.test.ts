@@ -62,10 +62,10 @@ describe("the registry's hidden projects, groups and collapsed groups", () => {
 
   it("adds a folder's picked repositories as one group, replacing the folder's own entry", () => {
     const s = mem();
-    addRepo(s, "/Users/me/gol");
-    const r = addRepos(s, ["/Users/me/gol/api/", "/Users/me/gol/web"], "/Users/me/gol");
-    expect(r.repos).toEqual(["/Users/me/gol/api", "/Users/me/gol/web"]);
-    expect(r.groups).toEqual({ "/Users/me/gol/api": "/Users/me/gol", "/Users/me/gol/web": "/Users/me/gol" });
+    addRepo(s, "/Users/me/acme");
+    const r = addRepos(s, ["/Users/me/acme/api/", "/Users/me/acme/web"], "/Users/me/acme");
+    expect(r.repos).toEqual(["/Users/me/acme/api", "/Users/me/acme/web"]);
+    expect(r.groups).toEqual({ "/Users/me/acme/api": "/Users/me/acme", "/Users/me/acme/web": "/Users/me/acme" });
     expect(loadRegistry(s)).toEqual(r);
   });
 

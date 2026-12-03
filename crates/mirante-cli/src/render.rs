@@ -559,7 +559,7 @@ pub fn perms_table(perms: &[PermissionView]) -> String {
     out
 }
 
-/// A workspace task's folder and repos, e.g. "gol: Site-B2C, bff-flight"; `None` for a
+/// A workspace task's folder and repos, e.g. "acme: web-shop, api-gateway"; `None` for a
 /// single-repo task.
 pub fn repos_cell(v: &TaskView) -> Option<String> {
     if v.repos.is_empty() {
@@ -903,24 +903,24 @@ mod tests {
     fn a_task_across_repos_shows_its_folder_and_repos() {
         let mut v = view(Status::Working, 0, None);
         assert_eq!(repos_cell(&v), None);
-        v.task.group_path = Some("/src/gol".into());
+        v.task.group_path = Some("/src/acme".into());
         v.task.workspace_path = Some("/m/worktrees/_workspaces/login".into());
-        v.repos = ["Site-B2C", "bff-flight"]
+        v.repos = ["web-shop", "api-gateway"]
             .iter()
             .map(|n| mirante_core::model::TaskRepo {
                 name: n.to_string(),
-                repo_path: format!("/src/gol/{n}"),
+                repo_path: format!("/src/acme/{n}"),
                 worktree_path: format!("/m/worktrees/_workspaces/login/{n}"),
                 branch: "mirante/login".into(),
                 created_branch: true,
                 head: String::new(),
             })
             .collect();
-        assert!(tasks_table(&[v.clone()], false).contains("Fix the login  (gol: Site-B2C, bff-flight)"));
+        assert!(tasks_table(&[v.clone()], false).contains("Fix the login  (acme: web-shop, api-gateway)"));
         let d = task_detail(&v, &[]);
         assert!(d.contains("workspace: /m/worktrees/_workspaces/login (the agent runs here)"), "{d}");
         assert!(
-            d.contains("    bff-flight: /m/worktrees/_workspaces/login/bff-flight (from /src/gol/bff-flight)"),
+            d.contains("    api-gateway: /m/worktrees/_workspaces/login/api-gateway (from /src/acme/api-gateway)"),
             "{d}"
         );
     }

@@ -539,9 +539,9 @@ describe("Home (V3 group chat)", () => {
   });
 
   describe("the @ line never asks for a repo or a branch", () => {
-    const twoRepos = ["/repos/shop", "/repos/Site-B2C"];
-    const founder = "@claude Ao buscar um voo na cultura Colombia, o preço aparece em reais indevidamente";
-    const founderGoal = "Ao buscar um voo na cultura Colombia, o preço aparece em reais indevidamente";
+    const twoRepos = ["/repos/shop", "/repos/web-shop"];
+    const founder = "@claude Ao abrir o carrinho na loja em espanhol, o preço aparece em reais indevidamente";
+    const founderGoal = "Ao abrir o carrinho na loja em espanhol, o preço aparece em reais indevidamente";
     const pickRepo = async (name: string) => {
       await userEvent.click(repoChip());
       await userEvent.click(screen.getByRole("option", { name }));
@@ -549,34 +549,34 @@ describe("Home (V3 group chat)", () => {
 
     it("@claude + a goal goes to the toolbar's repo on a branch Mirante names (the founder's input)", async () => {
       const h = setup({ "task.create": task("new"), "session.start": { boot: "booting" } }, [], [], null, twoRepos);
-      await pickRepo("Site-B2C");
+      await pickRepo("web-shop");
       fireEvent.change(screen.getByLabelText("Goal"), { target: { value: founder } });
       // The chips stay usable; the hint shows where it will go.
       expect(repoChip()).toBeEnabled();
       expect(screen.getByRole("button", { name: /^Agent:/ })).toBeEnabled();
       expect(screen.queryByText(/come from the @ line/)).toBeNull();
       const hint = screen.getByLabelText("Where the agent will work");
-      expect(hint).toHaveTextContent("→ Site-B2C · ⎇ mirante/ao-buscar-um-voo-na-cultura-colombia-o");
+      expect(hint).toHaveTextContent("→ web-shop · ⎇ mirante/ao-abrir-o-carrinho-na-loja-em-espanhol");
       await userEvent.click(screen.getByRole("button", { name: "Dispatch" }));
       await waitFor(() => expect(sent(h).map((c) => c[0])).toEqual(["task.create", "session.start"]));
       expect(screen.queryByRole("alert")).toBeNull();
       expect(sent(h)[0][1]).toEqual({
-        repo: "/repos/Site-B2C",
+        repo: "/repos/web-shop",
         agent: "claude",
-        branch: "mirante/ao-buscar-um-voo-na-cultura-colombia-o",
+        branch: "mirante/ao-abrir-o-carrinho-na-loja-em-espanhol",
         goal: founderGoal,
         base: "HEAD",
       });
     });
 
     it("@codex + a project name + a goal: that project, auto branch (-2 when taken); the agent chip follows the line", async () => {
-      const h = setup({ "task.create": task("new"), "session.start": { boot: "booting" } }, [task("a", { branch: "mirante/corrigir-o-preco", repo_path: "/repos/Site-B2C" })], [], null, twoRepos);
-      await userEvent.type(screen.getByLabelText("Goal"), "@codex site-b2c corrigir o preço");
+      const h = setup({ "task.create": task("new"), "session.start": { boot: "booting" } }, [task("a", { branch: "mirante/corrigir-o-preco", repo_path: "/repos/web-shop" })], [], null, twoRepos);
+      await userEvent.type(screen.getByLabelText("Goal"), "@codex Web-Shop corrigir o preço");
       expect(agentShown()).toBe("Codex");
-      expect(screen.getByLabelText("Where the agent will work")).toHaveTextContent("→ Site-B2C · ⎇ mirante/corrigir-o-preco-2");
+      expect(screen.getByLabelText("Where the agent will work")).toHaveTextContent("→ web-shop · ⎇ mirante/corrigir-o-preco-2");
       await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
       await waitFor(() =>
-        expect(sent(h)[0]?.[1]).toEqual({ repo: "/repos/Site-B2C", agent: "codex", branch: "mirante/corrigir-o-preco-2", goal: "corrigir o preço", base: "HEAD" }),
+        expect(sent(h)[0]?.[1]).toEqual({ repo: "/repos/web-shop", agent: "codex", branch: "mirante/corrigir-o-preco-2", goal: "corrigir o preço", base: "HEAD" }),
       );
     });
 

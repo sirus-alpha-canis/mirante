@@ -215,21 +215,21 @@ describe("removing a project that has tasks", () => {
 });
 
 describe("adding a folder of repositories", () => {
-  const gol: RepoScan = {
+  const acme: RepoScan = {
     root: null,
     truncated: false,
     repos: [
-      { path: "/Users/me/gol/shop", name: "shop", kind: "repo", main_repo: null },
-      { path: "/Users/me/gol/shop-fix", name: "shop-fix", kind: "worktree", main_repo: "/Users/me/gol/shop" },
-      { path: "/Users/me/gol/api", name: "api", kind: "repo", main_repo: null },
+      { path: "/Users/me/acme/shop", name: "shop", kind: "repo", main_repo: null },
+      { path: "/Users/me/acme/shop-fix", name: "shop-fix", kind: "worktree", main_repo: "/Users/me/acme/shop" },
+      { path: "/Users/me/acme/api", name: "api", kind: "repo", main_repo: null },
     ],
   };
 
   it("a folder that is no repository lists the repositories in it: main ones picked, worktrees not", async () => {
-    const h = setup([], [], {}, {}, { "/Users/me/gol": gol });
-    await userEvent.type(screen.getByLabelText("Repository path"), "~/gol{Enter}");
-    const picker = await screen.findByRole("region", { name: "Found 3 repositories in gol" });
-    expect(h.env.scanRepos).toHaveBeenCalledWith("/Users/me/gol");
+    const h = setup([], [], {}, {}, { "/Users/me/acme": acme });
+    await userEvent.type(screen.getByLabelText("Repository path"), "~/acme{Enter}");
+    const picker = await screen.findByRole("region", { name: "Found 3 repositories in acme" });
+    expect(h.env.scanRepos).toHaveBeenCalledWith("/Users/me/acme");
     const box = (n: RegExp) => within(picker).getByRole("checkbox", { name: n });
     expect(box(/^shop$/)).toBeChecked();
     expect(box(/^api$/)).toBeChecked();
@@ -242,9 +242,9 @@ describe("adding a folder of repositories", () => {
     await userEvent.click(within(picker).getByRole("button", { name: "Add selected (2)" }));
     expect(screen.queryByRole("region", { name: /Found/ })).toBeNull();
     const reg = loadRegistry(h.env.storage);
-    expect(reg.repos).toEqual(["/Users/me/gol/shop", "/Users/me/gol/api"]);
-    expect(reg.groups).toEqual({ "/Users/me/gol/api": "/Users/me/gol", "/Users/me/gol/shop": "/Users/me/gol" });
-    expect(screen.getByRole("button", { name: "gol (2)" })).toHaveAttribute("aria-expanded", "true");
+    expect(reg.repos).toEqual(["/Users/me/acme/shop", "/Users/me/acme/api"]);
+    expect(reg.groups).toEqual({ "/Users/me/acme/api": "/Users/me/acme", "/Users/me/acme/shop": "/Users/me/acme" });
+    expect(screen.getByRole("button", { name: "acme (2)" })).toHaveAttribute("aria-expanded", "true");
   });
 
   it("says so when the folder holds none", async () => {
@@ -300,22 +300,22 @@ describe("project groups", () => {
 
 describe("a folder added before that is no repository", () => {
   it("says so and offers to scan it; the picked ones replace it", async () => {
-    const h = setup([], ["/Users/me/gol"], {}, {}, {
-      "/Users/me/gol": { root: null, truncated: false, repos: [{ path: "/Users/me/gol/shop", name: "shop", kind: "repo", main_repo: null }] },
+    const h = setup([], ["/Users/me/acme"], {}, {}, {
+      "/Users/me/acme": { root: null, truncated: false, repos: [{ path: "/Users/me/acme/shop", name: "shop", kind: "repo", main_repo: null }] },
     });
-    expect(await screen.findByText("gol is a folder, not a repository")).toBeInTheDocument();
+    expect(await screen.findByText("acme is a folder, not a repository")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Scan it for repositories" }));
-    const picker = await screen.findByRole("region", { name: "Found 1 repository in gol" });
+    const picker = await screen.findByRole("region", { name: "Found 1 repository in acme" });
     await userEvent.click(within(picker).getByRole("button", { name: "Add selected (1)" }));
-    expect(loadRegistry(h.env.storage).repos).toEqual(["/Users/me/gol/shop"]);
-    expect(screen.queryByText("gol is a folder, not a repository")).toBeNull();
-    expect(row("gol \\(1\\)")).not.toBeNull();
+    expect(loadRegistry(h.env.storage).repos).toEqual(["/Users/me/acme/shop"]);
+    expect(screen.queryByText("acme is a folder, not a repository")).toBeNull();
+    expect(row("acme \\(1\\)")).not.toBeNull();
   });
 
   it("its × removes it at once", async () => {
-    const h = setup([], ["/Users/me/gol"], {}, {}, { "/Users/me/gol": { root: null, truncated: false, repos: [] } });
-    await screen.findByText("gol is a folder, not a repository");
-    await userEvent.click(screen.getByRole("button", { name: "Remove gol from Projects" }));
+    const h = setup([], ["/Users/me/acme"], {}, {}, { "/Users/me/acme": { root: null, truncated: false, repos: [] } });
+    await screen.findByText("acme is a folder, not a repository");
+    await userEvent.click(screen.getByRole("button", { name: "Remove acme from Projects" }));
     expect(loadRegistry(h.env.storage).repos).toEqual([]);
   });
 });

@@ -3,10 +3,10 @@ import { detectPaths, fileUrlTarget, toWorktreeRel } from "./paths";
 
 const single = { worktree_path: "/Users/me/.mirante/worktrees/shop/feat-a" };
 const ws = {
-  worktree_path: "/m/_workspaces/x/Site-B2C",
+  worktree_path: "/m/_workspaces/x/web-shop",
   workspace_path: "/m/_workspaces/x",
   repos: [
-    { name: "Site-B2C", worktree_path: "/m/_workspaces/x/Site-B2C" },
+    { name: "web-shop", worktree_path: "/m/_workspaces/x/web-shop" },
     { name: "bff", worktree_path: "/m/_workspaces/x/bff" },
   ],
 };
@@ -23,7 +23,7 @@ describe("toWorktreeRel", () => {
     expect(toWorktreeRel("~/x", single)).toBeNull();
     expect(toWorktreeRel("/m/_workspaces/x/bff/src/a.ts", ws)).toBe("bff/src/a.ts");
     expect(toWorktreeRel("/m/_workspaces/x/MIRANTE_WORKSPACE.md", ws)).toBe("MIRANTE_WORKSPACE.md");
-    expect(toWorktreeRel("Site-B2C/README.md", ws)).toBe("Site-B2C/README.md");
+    expect(toWorktreeRel("web-shop/README.md", ws)).toBe("web-shop/README.md");
   });
 
   it("/private/tmp and /tmp are the same place on macOS", () => {

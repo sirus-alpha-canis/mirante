@@ -551,11 +551,11 @@ mod tests {
         assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
     }
 
-    /// `<dir>/gol` with repos `Site-B2C` (branch main), `bff-flight` (branch trunk) and
+    /// `<dir>/acme` with repos `web-shop` (branch main), `api-gateway` (branch trunk) and
     /// `docs`, plus a plain folder.
     fn group(dir: &TempDir) -> PathBuf {
-        let g = dir.path().join("gol");
-        for (name, b) in [("Site-B2C", "main"), ("bff-flight", "trunk"), ("docs", "main")] {
+        let g = dir.path().join("acme");
+        for (name, b) in [("web-shop", "main"), ("api-gateway", "trunk"), ("docs", "main")] {
             let r = g.join(name);
             std::fs::create_dir_all(&r).unwrap();
             sh(&r, &["init", "-q", "-b", b]);
@@ -577,11 +577,11 @@ mod tests {
         let d = TempDir::new("ws-create");
         let g = group(&d);
         let mgr = WorktreeManager::new(&d.path().join("wt"));
-        let s = sel(&g, &["Site-B2C", "bff-flight"], mgr.root());
+        let s = sel(&g, &["web-shop", "api-gateway"], mgr.root());
         let c = create(&mgr, &g, &s, "mirante/fix-login", Some("HEAD")).unwrap();
         assert_eq!(c.workspace, d.path().join("wt/_workspaces/fix-login"));
         let names: Vec<&str> = c.repos.iter().map(|r| r.name.as_str()).collect();
-        assert_eq!(names, ["Site-B2C", "bff-flight"]);
+        assert_eq!(names, ["web-shop", "api-gateway"]);
         for r in &c.repos {
             let wt = Path::new(&r.worktree_path);
             assert_eq!(wt.parent().unwrap(), c.workspace);
@@ -589,8 +589,8 @@ mod tests {
             assert!(r.created_branch);
         }
         let text = std::fs::read_to_string(c.workspace.join(FILE)).unwrap();
-        assert!(text.contains("**Site-B2C**") && text.contains("from `main`"), "{text}");
-        assert!(text.contains("**bff-flight**") && text.contains("from `trunk`"), "{text}");
+        assert!(text.contains("**web-shop**") && text.contains("from `main`"), "{text}");
+        assert!(text.contains("**api-gateway**") && text.contains("from `trunk`"), "{text}");
         assert!(text.contains("Read-only") && text.contains("- docs: "), "{text}");
         assert!(!text.contains("notes"), "a plain folder is not a repo: {text}");
         assert_eq!(std::fs::read_to_string(c.workspace.join("AGENTS.md")).unwrap(), text);
@@ -609,16 +609,16 @@ mod tests {
         let d = TempDir::new("ws-collide");
         let g = group(&d);
         let mgr = WorktreeManager::new(&d.path().join("wt"));
-        sh(&g.join("bff-flight"), &["branch", "mirante/x"]);
-        let s = sel(&g, &["Site-B2C", "bff-flight"], mgr.root());
+        sh(&g.join("api-gateway"), &["branch", "mirante/x"]);
+        let s = sel(&g, &["web-shop", "api-gateway"], mgr.root());
         let e = create(&mgr, &g, &s, "mirante/x", Some("HEAD")).unwrap_err();
-        assert!(e.to_string().contains("branch already exists in bff-flight"), "{e}");
+        assert!(e.to_string().contains("branch already exists in api-gateway"), "{e}");
         assert!(!mgr.workspaces().join("x").exists());
-        assert!(!has_branch(&g.join("Site-B2C"), "mirante/x").unwrap());
+        assert!(!has_branch(&g.join("web-shop"), "mirante/x").unwrap());
         // The rename the clients do: -2 is free everywhere.
         let c = create(&mgr, &g, &s, "mirante/x-2", Some("HEAD")).unwrap();
         // Without a base, an existing branch is checked out as is (the single-repo rule).
-        let c2 = create(&mgr, &g, &sel(&g, &["bff-flight"], mgr.root()), "mirante/x", None).unwrap();
+        let c2 = create(&mgr, &g, &sel(&g, &["api-gateway"], mgr.root()), "mirante/x", None).unwrap();
         assert!(!c2.repos[0].created_branch);
         // A workspace folder that is taken is a taken name too.
         let e = create(&mgr, &g, &sel(&g, &["docs"], mgr.root()), "mirante/x-2", Some("HEAD")).unwrap_err();
@@ -628,7 +628,7 @@ mod tests {
         assert!(matches!(e, CoreError::InvalidWorkspace(_)), "{e}");
         discard(&mgr, &c).unwrap();
         assert!(!c.workspace.exists());
-        assert!(!has_branch(&g.join("Site-B2C"), "mirante/x-2").unwrap(), "made and unmoved: deleted");
+        assert!(!has_branch(&g.join("web-shop"), "mirante/x-2").unwrap(), "made and unmoved: deleted");
     }
 
     #[test]
@@ -636,15 +636,15 @@ mod tests {
         let d = TempDir::new("ws-half");
         let g = group(&d);
         let mgr = WorktreeManager::new(&d.path().join("wt"));
-        let s = sel(&g, &["Site-B2C", "bff-flight"], mgr.root());
-        // bff-flight's branch is checked out in a worktree already: git refuses a second one.
-        sh(&g.join("bff-flight"), &["branch", "mirante/z"]);
+        let s = sel(&g, &["web-shop", "api-gateway"], mgr.root());
+        // api-gateway's branch is checked out in a worktree already: git refuses a second one.
+        sh(&g.join("api-gateway"), &["branch", "mirante/z"]);
         let elsewhere = d.path().join("elsewhere");
-        sh(&g.join("bff-flight"), &["worktree", "add", "-q", elsewhere.to_str().unwrap(), "mirante/z"]);
+        sh(&g.join("api-gateway"), &["worktree", "add", "-q", elsewhere.to_str().unwrap(), "mirante/z"]);
         let e = create(&mgr, &g, &s, "mirante/z", None).unwrap_err();
         assert!(matches!(e, CoreError::Git { .. }), "{e}");
         assert!(!mgr.workspaces().join("z").exists());
-        assert!(!has_branch(&g.join("Site-B2C"), "mirante/z").unwrap(), "the first repo's new branch is undone");
+        assert!(!has_branch(&g.join("web-shop"), "mirante/z").unwrap(), "the first repo's new branch is undone");
     }
 
     /// Review I4: two creates of the same workspace name at once (different repos, so no
@@ -667,8 +667,8 @@ mod tests {
                         create(mgr, g, &s, branch, Some("HEAD"))
                     })
                 };
-                let a = go(&["Site-B2C"]);
-                let b = go(&["bff-flight"]);
+                let a = go(&["web-shop"]);
+                let b = go(&["api-gateway"]);
                 (a.join().unwrap(), b.join().unwrap())
             });
             let (won, lost) = match (a, b) {
@@ -718,13 +718,13 @@ mod tests {
         let d = TempDir::new("ws-dirty");
         let g = group(&d);
         let mgr = WorktreeManager::new(&d.path().join("wt"));
-        let c = create(&mgr, &g, &sel(&g, &["Site-B2C", "bff-flight", "docs"], mgr.root()), "mirante/d", None).unwrap();
+        let c = create(&mgr, &g, &sel(&g, &["web-shop", "api-gateway", "docs"], mgr.root()), "mirante/d", None).unwrap();
         std::fs::write(Path::new(&c.repos[0].worktree_path).join("wip.txt"), "x\n").unwrap();
         std::fs::write(Path::new(&c.repos[2].worktree_path).join("README.md"), "changed\n").unwrap();
         let e = remove(&mgr, &c.workspace, &c.repos).unwrap_err();
         let msg = e.to_string();
-        assert!(msg.contains("uncommitted changes in Site-B2C, docs"), "{msg}");
-        assert!(msg.contains("?? wip.txt") && msg.contains("M README.md") && !msg.contains("bff-flight"), "{msg}");
+        assert!(msg.contains("uncommitted changes in web-shop, docs"), "{msg}");
+        assert!(msg.contains("?? wip.txt") && msg.contains("M README.md") && !msg.contains("api-gateway"), "{msg}");
         for r in &c.repos {
             assert!(Path::new(&r.worktree_path).exists(), "nothing removed");
         }
@@ -753,12 +753,12 @@ mod tests {
         assert!(v(&[]).is_err());
         assert!(v(std::slice::from_ref(&g)).is_err(), "the group itself");
         assert!(v(&[g.join("notes")]).unwrap_err().to_string().contains("not a git repository"));
-        assert!(v(&[g.join("Site-B2C/..")]).is_err(), "resolves to the group");
-        assert!(v(&[g.join("Site-B2C"), g.join("Site-B2C/.")]).unwrap_err().to_string().contains("twice"));
+        assert!(v(&[g.join("web-shop/..")]).is_err(), "resolves to the group");
+        assert!(v(&[g.join("web-shop"), g.join("web-shop/.")]).unwrap_err().to_string().contains("twice"));
         // A subfolder of a checkout is not its top.
-        std::fs::create_dir_all(g.join("Site-B2C/src")).unwrap();
-        assert!(v(&[g.join("Site-B2C/src")]).unwrap_err().to_string().contains("top folder"));
-        assert!(validate_selection(&g, &["Site-B2C".into()], &root).unwrap_err().to_string().contains("absolute"));
+        std::fs::create_dir_all(g.join("web-shop/src")).unwrap();
+        assert!(v(&[g.join("web-shop/src")]).unwrap_err().to_string().contains("top folder"));
+        assert!(validate_selection(&g, &["web-shop".into()], &root).unwrap_err().to_string().contains("absolute"));
         // A repo outside the group, and a symlink inside the group that points to it.
         let outside = d.path().join("outside");
         std::fs::create_dir_all(&outside).unwrap();
@@ -780,8 +780,8 @@ mod tests {
         // The group: absolute, a folder, outside Mirante's worktrees.
         let mh = d.path().join("mirante-home");
         let guard = Guarded { worktrees_root: &root, mirante_home: &mh, home: None };
-        assert!(validate_group("gol", guard).is_err());
-        assert!(validate_group(g.join("Site-B2C/README.md").to_str().unwrap(), guard).is_err());
+        assert!(validate_group("acme", guard).is_err());
+        assert!(validate_group(g.join("web-shop/README.md").to_str().unwrap(), guard).is_err());
         std::fs::create_dir_all(root.join("x")).unwrap();
         assert!(validate_group(root.join("x").to_str().unwrap(), guard).is_err());
         assert_eq!(validate_group(g.to_str().unwrap(), guard).unwrap(), g);
@@ -839,11 +839,11 @@ mod tests {
         let g = group(&d);
         let marks = d.path().join("marks");
         std::fs::create_dir_all(&marks).unwrap();
-        for n in ["Site-B2C", "bff-flight"] {
+        for n in ["web-shop", "api-gateway"] {
             worktree::tests::plant_git_traps(&g.join(n), &marks);
         }
         let mgr = WorktreeManager::new(&d.path().join("wt"));
-        let s = sel(&g, &["Site-B2C", "bff-flight"], mgr.root());
+        let s = sel(&g, &["web-shop", "api-gateway"], mgr.root());
         let c = create(&mgr, &g, &s, "mirante/t", Some("HEAD")).unwrap();
         remove(&mgr, &c.workspace, &c.repos).unwrap();
         assert_eq!(worktree::tests::sprung(&marks), Vec::<String>::new());

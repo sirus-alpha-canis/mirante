@@ -1315,15 +1315,15 @@ mod tests {
 
     #[test]
     fn new_across_a_folder_names_its_repos_or_takes_all() {
-        let named = p("new ~/gol --repos Site-B2C,bff-flight --agent claude change both").unwrap();
+        let named = p("new ~/acme --repos web-shop,api-gateway --agent claude change both").unwrap();
         let Cmd::New { repo, repos, goal, .. } = named else { panic!() };
-        assert_eq!(repo, "~/gol");
-        assert_eq!(repos, Some(RepoPick::Named(vec!["Site-B2C".into(), "bff-flight".into()])));
+        assert_eq!(repo, "~/acme");
+        assert_eq!(repos, Some(RepoPick::Named(vec!["web-shop".into(), "api-gateway".into()])));
         assert_eq!(goal, "change both");
-        assert!(matches!(p("new gol --all --agent codex go").unwrap(), Cmd::New { repos: Some(RepoPick::All), .. }));
-        assert_eq!(p("new gol --all --repos a --agent codex go").unwrap_err(), "--repos and --all: pass one");
-        assert_eq!(p("new gol --repos , --agent codex go").unwrap_err(), "--repos needs at least one repo name");
-        assert!(p("new gol --all --base main --agent codex go").unwrap_err().contains("--base does not apply"));
+        assert!(matches!(p("new acme --all --agent codex go").unwrap(), Cmd::New { repos: Some(RepoPick::All), .. }));
+        assert_eq!(p("new acme --all --repos a --agent codex go").unwrap_err(), "--repos and --all: pass one");
+        assert_eq!(p("new acme --repos , --agent codex go").unwrap_err(), "--repos needs at least one repo name");
+        assert!(p("new acme --all --base main --agent codex go").unwrap_err().contains("--base does not apply"));
         assert!(command_usage("new").unwrap().contains("--repos <a,b,…> | --all"));
     }
 
@@ -1341,7 +1341,7 @@ mod tests {
             }
         );
         assert!(matches!(
-            p("fanout gol --all --agents claude,claude go").unwrap(),
+            p("fanout acme --all --agents claude,claude go").unwrap(),
             Cmd::Fanout { repos: Some(RepoPick::All), .. }
         ));
         assert!(p("fanout . --agents claude go").unwrap_err().contains("at least two"));
