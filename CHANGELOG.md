@@ -6,6 +6,8 @@ crate and the app share one version. How a release is cut: [RELEASING.md](RELEAS
 
 ## [Unreleased]
 
+## [0.4.0] — 2026-12-03
+
 ### Added
 
 - **Side pane tabs and a "+" menu.** The side pane keeps tabs per task (up to eight, and
@@ -25,14 +27,46 @@ crate and the app share one version. How a release is cut: [RELEASING.md](RELEAS
   says so. The address is remembered with the tab.
 - **Side pane Device tab (iOS Simulator).** **+ → Device** checks what it needs (Apple
   silicon, Xcode, an iOS runtime, Node 20+, serve-sim 0.1.49) and installs serve-sim only on
-  a click, into `~/.mirante/tools` with `--ignore-scripts` (the command is shown first).
-  Simulators are grouped by runtime, with Refresh, Boot and Shut down (asked first). A
-  booted one streams into the tab (up to 30 fps; the bridge proxies serve-sim's MJPEG, whose
-  loopback port and token never reach the page) and takes taps, typing while focused,
-  Home, Lock, Volume and Rotate; every input is checked by a closed set in the bridge. The
-  stream closes while the tab or window is hidden; serve-sim stops a minute after the last
-  viewer, on archive and on daemon shutdown. The memory panel lists it as a helper program
-  with **Stop device stream** (never hibernated).
+  a click, into `~/.mirante/tools`: `npm ci --ignore-scripts` from a pinned lockfile of its
+  whole dependency tree, against the public npm registry and none of your npm config, then
+  every installed package checked against the pinned versions (the command is shown
+  first). Only that copy is ever run. Simulators are grouped by runtime, with Refresh, Boot
+  and Shut down (asked first). A booted one streams into the tab (up to 30 fps; the bridge
+  proxies serve-sim's MJPEG, whose port and token never reach the page) and takes taps,
+  typing while focused (US layout), Home, Lock, Volume and Rotate; every input is checked by
+  a closed set in the bridge. The stream closes while the tab or window is hidden, when the
+  page reloads or stops acking; serve-sim stops 10 s after the last viewer, on archive and
+  on daemon shutdown. The memory panel lists it as a helper program with **Stop device
+  stream** (never hibernated). **Known limit:** serve-sim needs no token from loopback and
+  its control socket checks no `Origin`, so while it runs a local program or a web page
+  that finds its port can send input to the simulator (not read its screen, not reach
+  anything outside it).
+
+### Changed
+
+- **A folder's repositories fit on one line under the goal**: "Changes: none — read-only in
+  all N · Choose repos…", or a chip per chosen repository. **Choose repos…** opens a list
+  with a filter, "Select all shown", arrow keys and space. A repository your goal names is
+  suggested (at most five, marked "from your goal"). The worktree explanation moved to a
+  "?" tooltip. What is sent to the daemon is unchanged.
+- Docs and tests use neutral example names.
+
+### Fixed
+
+- **A task that was never started reads "not started"**, not "starting" forever; an ended
+  session reads "session ended" (or "hibernated"), a booting one "starting", a live one with
+  no steps yet "waiting for a message". Detail offers **Start** instead of Resume for a task
+  that never ran.
+- **Person shells:** a shell opened while its task was being archived (or the daemon shut
+  down) is ended instead of outliving it; an archive refused for uncommitted work no longer
+  ends the task's shells; a workspace folder is checked like a worktree before a shell
+  starts there; tmux / screen / zellij variables no longer leak in; terminal sizes are
+  capped (also the agent's terminal).
+- **Device:** starting serve-sim no longer blocks the daemon's other device calls; a start
+  racing an archive or shutdown lets go of its stream; Node 20 is checked again right
+  before a start; serve-sim's reported port is validated; a refused install leaves nothing
+  behind; masked server WebSocket frames are refused.
+- `pin-project-lite` 0.2.19 (0.2.17 was yanked).
 
 ## [0.3.0] — 2026-11-27
 
@@ -386,7 +420,8 @@ signed releases.
 - A daemon that exits during startup is reported with the end of its log, not
   "No such file or directory (os error 2)".
 
-[Unreleased]: https://github.com/sirus-alpha-canis/mirante/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/sirus-alpha-canis/mirante/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/sirus-alpha-canis/mirante/releases/tag/v0.4.0
 [0.3.0]: https://github.com/sirus-alpha-canis/mirante/releases/tag/v0.3.0
 [0.2.0]: https://github.com/sirus-alpha-canis/mirante/releases/tag/v0.2.0
 [0.1.0]: https://github.com/sirus-alpha-canis/mirante/releases/tag/v0.1.0
