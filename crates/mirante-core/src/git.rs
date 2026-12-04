@@ -205,7 +205,7 @@ impl Git {
         use std::io::Read;
         self.check_refused()?;
         if limit.is_zero() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "git was given no time"));
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("git took longer than {limit:?}")));
         }
         let mut child = self.command().stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let drain = |r: Option<Box<dyn Read + Send>>| {
