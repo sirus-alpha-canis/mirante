@@ -751,11 +751,11 @@ mod tests {
         let kids = proctree::descendants(root);
         p.resize(30, 100).unwrap();
         assert_eq!(p.parser.lock().unwrap().screen().size(), (nz(30), nz(100)));
-        let started = Instant::now();
+        // The exit watcher holds the process for a moment on each turn (a snapshot walk can
+        // take a while on a loaded machine): when it holds it now, the last reference, and
+        // with it the kill, is its own, a moment later. Within the 5 s either way.
         drop(p);
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(!proctree::alive(root));
-        assert!(kids.iter().all(|k| !proctree::alive(*k)), "{kids:?}");
+        wait_for("the tree to end", || !proctree::alive(root) && kids.iter().all(|k| !proctree::alive(*k)));
     }
 
     fn pids_in(file: &std::path::Path) -> Vec<i32> {
