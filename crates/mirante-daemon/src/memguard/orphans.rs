@@ -185,7 +185,9 @@ mod tests {
     }
 
     /// Starts `inner` detached (its parent shell exits, so it is re-parented to pid 1) and
-    /// returns it once it is an orphan.
+    /// returns it once it is an orphan that ran its `cd` and `exec`: until then it is a copy
+    /// of the wrapper shell (the wrapper's command line, the test's cwd), which a loaded
+    /// machine can leave it as for a while.
     fn detached(inner: &str, dir: &Path, name: &str) -> Proc {
         let pidfile = dir.join(name);
         let script = format!("( {inner} ) >/dev/null 2>&1 & echo $! > '{}'", pidfile.display());
@@ -194,7 +196,8 @@ mod tests {
         loop {
             let pid = std::fs::read_to_string(&pidfile).ok().and_then(|s| s.trim().parse::<i32>().ok());
             if let Some(p) = pid.and_then(proc_of) {
-                if sys::owner(p.pid).is_some_and(|(ppid, _)| ppid == 1) {
+                let execed = crate::driver::proctree::argv(p.pid).is_some_and(|a| !a.contains(&script));
+                if execed && sys::owner(p.pid).is_some_and(|(ppid, _)| ppid == 1) {
                     return p;
                 }
             }
