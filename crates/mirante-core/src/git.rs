@@ -198,10 +198,15 @@ impl Git {
     }
 
     /// [`Git::output`], killed after `limit` (`ErrorKind::TimedOut`): for reads a person
-    /// waits on (a huge or hung repository must not hold the caller forever).
+    /// waits on (a huge or hung repository must not hold the caller forever). A zero limit
+    /// can never be met: nothing runs (a fast git that exited before the first look would
+    /// otherwise count as in time, depending on scheduling).
     pub fn output_timeout(&self, limit: std::time::Duration) -> io::Result<Output> {
         use std::io::Read;
         self.check_refused()?;
+        if limit.is_zero() {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "git was given no time"));
+        }
         let mut child = self.command().stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let drain = |r: Option<Box<dyn Read + Send>>| {
             std::thread::spawn(move || {
@@ -282,6 +287,11 @@ mod tests {
 
     #[test]
     fn output_timeout_kills_a_slow_git_and_returns_a_fast_one() {
+        // No time at all: refused, however fast git would have been.
+        for _ in 0..20 {
+            let e = Git::global().arg("version").output_timeout(std::time::Duration::ZERO).unwrap_err();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut);
+        }
         let ok = Git::global().arg("version").output_timeout(std::time::Duration::from_secs(20)).unwrap();
         assert!(ok.status.success() && String::from_utf8_lossy(&ok.stdout).starts_with("git version"));
         // A git that takes too long is killed, never awaited. A real slow one (a shell alias
