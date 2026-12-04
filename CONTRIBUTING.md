@@ -67,7 +67,10 @@ finish). It uses no secrets and has read-only access to the repo.
   workspace and for `apps/cockpit/src-tauri`. Locally: `cargo install cargo-deny --locked`,
   then `cargo deny check` and `cargo deny --manifest-path apps/cockpit/src-tauri/Cargo.toml
   check` from the repo root. A new dependency under another license needs a discussion.
-- **shellcheck**: `scripts/install.sh`, `uninstall.sh` and `try.sh` (warnings and errors).
+- **shellcheck**: `scripts/install.sh`, `uninstall.sh`, `try.sh` and the CI scripts (warnings
+  and errors), then `scripts/check-names.sh`: fails when a tracked text file holds a name
+  that must not appear in this public repository (the list is in the script; run it
+  locally before you push).
 - **install.sh (macOS, main only)**: `scripts/install.sh` into a temp prefix with its own
   `MIRANTE_HOME`, `mirante --version`, `daemon status`, `doctor`, a second `install.sh`
   run, `scripts/try.sh --smoke` and `scripts/uninstall.sh`.

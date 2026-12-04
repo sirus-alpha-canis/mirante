@@ -213,7 +213,8 @@ jobs:
       - name: cargo deny (apps/cockpit/src-tauri)
         run: cargo deny --manifest-path apps/cockpit/src-tauri/Cargo.toml check
 
-  # The shell scripts a new user runs (warnings and errors; style notes are not gates).
+  # The shell scripts a new user runs (warnings and errors; style notes are not gates), and
+  # the names guard.
   shellcheck:
     name: shellcheck
     runs-on: ubuntu-latest
@@ -223,7 +224,10 @@ jobs:
         with:
           persist-credentials: false
       - name: shellcheck scripts
-        run: shellcheck --version && shellcheck -S warning scripts/install.sh scripts/uninstall.sh scripts/try.sh scripts/dev-sign.sh scripts/ci-test-annotations.sh
+        run: shellcheck --version && shellcheck -S warning scripts/install.sh scripts/uninstall.sh scripts/try.sh scripts/dev-sign.sh scripts/ci-test-annotations.sh scripts/check-names.sh
+      # This repository is public: no tracked file may hold a name from the list in the script.
+      - name: scripts/check-names.sh
+        run: scripts/check-names.sh
 
   # Not a gate: the tree is not rustfmt-clean yet. Reports the drift as a warning
   # annotation and stays green. Turn it into a gate once the tree is formatted.
