@@ -278,6 +278,11 @@ impl Fanout {
     pub fn is_empty(&self) -> bool {
         self.subs.is_empty()
     }
+
+    /// Some client dropped chunks and still waits for a full screen (due now or not).
+    pub fn stalled(&self) -> bool {
+        self.subs.values().any(|s| s.needs_repaint)
+    }
 }
 
 /// The hub's evidence for a Claude answer, re-checked by the typist immediately before it

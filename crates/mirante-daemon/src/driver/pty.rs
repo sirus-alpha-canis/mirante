@@ -254,6 +254,15 @@ fn pump(
     }
 }
 
+/// [`pump`]'s repaint without new output: for a client still behind when the agent went quiet.
+fn repaint_due(parser: &Mutex<vt100::Parser>, fanout: &Mutex<Fanout>) {
+    let mut f = lock(fanout);
+    if f.needs_repaint() {
+        let screen = repaint_of(lock(parser).screen());
+        f.repaint(&screen);
+    }
+}
+
 impl PtyProcess {
     /// Spawns `spec`; `on_exit` runs once, with the exit code, when the process ends.
     pub fn spawn(spec: &PtySpec, on_exit: impl FnOnce(Option<i32>) + Send + 'static) -> io::Result<Arc<PtyProcess>> {
@@ -308,9 +317,14 @@ impl PtyProcess {
                 let n = match reader.read(&mut buf) {
                     Ok(0) => break,
                     Ok(n) => n,
-                    // The master is non-blocking: wait for output.
+                    // The master is non-blocking: wait for output. A client still waiting for
+                    // its repaint (its queue was full at the last try) is retried on a timer
+                    // meanwhile: the agent may print nothing more for a long time.
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        match input_fd.map(|fd| wait_fd(fd, libc::POLLIN, None)) {
+                        let stalled = lock(&fanout).stalled();
+                        let until = stalled.then(|| std::time::Instant::now() + super::REPAINT_RETRY);
+                        match input_fd.map(|fd| wait_fd(fd, libc::POLLIN, until)) {
+                            Some(Err(e)) if e.kind() == io::ErrorKind::TimedOut => repaint_due(&parser, &fanout),
                             Some(Err(_)) => break,
                             Some(Ok(())) => {}
                             None => std::thread::sleep(Duration::from_millis(5)),
@@ -726,6 +740,36 @@ mod tests {
         p.write(b"q\r").unwrap();
         wait_for("the typed line", || std::fs::read_to_string(&mark).is_ok_and(|s| s.contains("got:q")));
         let _ = std::fs::remove_file(&mark);
+    }
+
+    /// A client that fell behind in the agent's last burst gets its repaint once it has
+    /// room again, without waiting for the agent's next output (which may never come).
+    #[test]
+    fn a_client_that_fell_behind_before_the_agent_went_quiet_still_gets_its_repaint() {
+        let dir = mirante_ipc::test_dir::TestDir::new();
+        let stop = dir.path().join("stop");
+        let script = format!(
+            "stty -echo; while [ ! -e '{}' ]; do echo 0123456789abcdef0123456789abcdef; done; printf 'QUIET'; sleep 30",
+            stop.display()
+        );
+        let p = PtyProcess::spawn(&sh(&script), |_| {}).unwrap();
+        let (_, _initial, rx) = p.attach();
+        let overflowed = || lock(&p.fanout).subs.values().any(|s| s.needs_repaint);
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !overflowed() {
+            assert!(Instant::now() < deadline, "the flood never filled the client's queue");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The agent goes quiet while the client is still behind.
+        std::fs::write(&stop, "").unwrap();
+        wait_for("the agent to go quiet", || p.grid().contains("QUIET"));
+        let mut got: Vec<Vec<u8>> = rx.try_iter().collect();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !got.iter().any(|c| c.starts_with(b"\x1b[2J")) {
+            assert!(Instant::now() < deadline, "no repaint once the agent went quiet");
+            got.extend(rx.recv_timeout(Duration::from_millis(200)));
+            got.extend(rx.try_iter());
+        }
     }
 
     #[test]
