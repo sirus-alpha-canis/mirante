@@ -1425,9 +1425,12 @@ pub(crate) mod tests {
         let pty = on_a_pty(k.dir.path());
         let root = pty.root().unwrap();
         let caller = Caller::Peer(root);
-        // macOS shows a process's environment only once it has run a little after exec.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while proctree::environ(root.pid).is_none() {
+        // The spawn returns before the kernel shows the new image: until then its environment
+        // may read empty or stale (a stale one identified it as a person once and then not).
+        // Wait for its own.
+        let own = |env: Vec<String>| env.iter().any(|v| v == "MIRANTE_SLEEPER=1");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !proctree::environ(root.pid).is_some_and(own) {
             assert!(std::time::Instant::now() < deadline, "the sleeper's environment never became readable");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }

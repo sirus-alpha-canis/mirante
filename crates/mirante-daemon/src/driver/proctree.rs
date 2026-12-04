@@ -446,7 +446,14 @@ pub(crate) mod tests {
     #[ignore = "helper process for the peer tests"]
     fn sleeper_child() {
         if std::env::var_os("MIRANTE_SLEEPER").is_some() {
-            std::thread::sleep(Duration::from_secs(30));
+            // Until the test that spawned it lets go (it kills it when done; a run that died
+            // leaves an orphan, which goes too), at most ten minutes: never a fixed span that
+            // a slow test on a loaded machine can outlast.
+            let parent = std::os::unix::process::parent_id();
+            let deadline = Instant::now() + Duration::from_secs(600);
+            while std::os::unix::process::parent_id() == parent && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(100));
+            }
         }
     }
 
@@ -463,7 +470,21 @@ pub(crate) mod tests {
             cmd.env_remove(k);
         }
         cmd.envs(set.iter().copied());
-        cmd.spawn().expect("spawn the sleeper")
+        let mut child = cmd.spawn().expect("spawn the sleeper");
+        // `spawn` returns once the child called exec, before the kernel shows its new image:
+        // for a moment its environment may read empty or stale and its pid may not resolve
+        // (seen on loaded CI runners, Linux and macOS). Callers identify it by both, so it
+        // is returned only once it shows its own environment.
+        let pid = child.id() as i32;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !(proc_of(pid).is_some() && environ(pid).is_some_and(|e| e.iter().any(|v| v == "MIRANTE_SLEEPER=1"))) {
+            if let Ok(Some(status)) = child.try_wait() {
+                panic!("the sleeper exited at once: {status}");
+            }
+            assert!(Instant::now() < deadline, "the sleeper never showed its own environment");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        child
     }
 
     #[test]
