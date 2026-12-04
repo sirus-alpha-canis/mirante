@@ -372,7 +372,7 @@ mod tests {
     #[test]
     fn a_child_can_target_a_folder_of_repos_and_a_synthesizer_follows_it() {
         let k = Kit::new();
-        let folder = k.dir.path().join("gol");
+        let folder = k.dir.path().join("acme");
         for name in ["site", "bff"] {
             let r = folder.join(name);
             std::fs::create_dir_all(&r).unwrap();

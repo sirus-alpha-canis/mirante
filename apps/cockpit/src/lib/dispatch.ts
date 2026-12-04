@@ -1,6 +1,6 @@
 // The one-line syntax: "@claude <goal>", optionally with a project ("@claude shop <goal>")
 // or a project and branch ("@claude shop/feat/login <goal>"), or a folder of projects (a
-// group: "@claude gol <goal>", a task across the repos picked under the box). The person never has to name
+// group: "@claude acme <goal>", a task across the repos picked under the box). The person never has to name
 // a repo or a branch: with no project the toolbar's repository is used, and with no branch
 // Mirante names one after the goal (mirante/<slug>, -2, -3… when taken). A word with a "/"
 // counts as project/branch only when the part before the "/" is a known project; anything
@@ -13,7 +13,7 @@ export interface Dispatch {
   agent: AgentKind;
   /** The project named on the line (its name as registered), or null: the toolbar's. */
   repo: string | null;
-  /** The folder (a group of projects) named on the line instead ("@claude gol <goal>"): its
+  /** The folder (a group of projects) named on the line instead ("@claude acme <goal>"): its
    * name. A project of that name wins. */
   group: string | null;
   /** The branch typed after "project/", or "": named after the goal. */
@@ -149,8 +149,8 @@ function wordAt(text: string, name: string): number {
   return -1;
 }
 
-/** The members whose name the goal mentions (ignoring case; a whole word: "Web-B2C" in
- * "change Web-B2C and bff", not "api" in "rapid"), in the order the goal names them. */
+/** The members whose name the goal mentions (ignoring case; a whole word: "Web-shop" in
+ * "change Web-shop and bff", not "api" in "rapid"), in the order the goal names them. */
 export function reposInGoal<P extends { name: string }>(goal: string, members: readonly P[]): P[] {
   const text = goal.toLowerCase();
   const at = (name: string) => wordAt(text, name);

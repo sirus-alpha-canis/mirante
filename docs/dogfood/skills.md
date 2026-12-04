@@ -188,7 +188,7 @@ in the app, E's dialog and Refine, F and G in the cockpit, I.1, I.2, J.
 2. **I.1 and I.2** with a hand-made plugin and `claude --plugin-dir`: does Claude run
    `` !`date` `` at load; does it list a nested `reference/SKILL.md`. Record both.
 3. **B**: an always-on skill followed, an on-demand one used and counted as "used".
-4. **A** on your two real clients (GOL and Azure aliases): tenants normalized, no leak.
+4. **A** on your two real clients (Acme and Azure aliases): tenants normalized, no leak.
 5. **D**: decide finding 2 (the miner's edit target).
 6. **E–G and J** in the app: Refine, the edit card's changes block, Re-review of a tampered
    skill, the chip's two-step move and its keyboard behavior.

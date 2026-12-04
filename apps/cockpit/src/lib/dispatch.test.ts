@@ -46,10 +46,10 @@ describe("a folder (group) as the target", () => {
   });
 
   it("pre-checks the repos the goal names, whole words only, in the goal's order", () => {
-    const members = [{ name: "api" }, { name: "bff-orders" }, { name: "Web-B2C" }, { name: "site" }];
+    const members = [{ name: "api" }, { name: "bff-orders" }, { name: "Web-shop" }, { name: "site" }];
     const names = (goal: string) => reposInGoal(goal, members).map((m) => m.name);
-    expect(names("Here are Web-B2C and bff-orders that you need to change")).toEqual(["Web-B2C", "bff-orders"]);
-    expect(names("make it rapid; the web-b2c checkout")).toEqual(["Web-B2C"]);
+    expect(names("Here are Web-shop and bff-orders that you need to change")).toEqual(["Web-shop", "bff-orders"]);
+    expect(names("make it rapid; the web-shop checkout")).toEqual(["Web-shop"]);
     expect(names("the site and the API")).toEqual(["site", "api"]);
     expect(names("nothing named here")).toEqual([]);
   });
