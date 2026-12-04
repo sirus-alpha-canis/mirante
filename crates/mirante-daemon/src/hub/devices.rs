@@ -1359,7 +1359,7 @@ exit $(cat "$d/npm-exit" 2>/dev/null || echo 0)
                 &pkg.join("dist/serve-sim.js"),
                 &format!(
                     r#"r={rec}
-[ -f "$r/slow" ] && sleep 1
+while [ -f "$r/slow" ]; do sleep 0.05; done
 echo "$@" > "$r/args.$$"
 env > "$r/env.$$"
 sleep 60 &
@@ -1672,12 +1672,13 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
                 })
             })
             .collect();
-        // While it starts (its script waits a second), the registry answers at once.
+        // While it starts (its script waits until `slow` is gone), the registry answers at once.
         wait_for("the device to be reserved", || !k.hub.devices().starting.is_empty());
         let t0 = Instant::now();
         assert!(k.hub.device_servers().is_empty(), "not up yet");
         assert!(t0.elapsed() < Duration::from_millis(300), "the registry was locked: {:?}", t0.elapsed());
         assert!(k.hub.device_list().is_ok());
+        std::fs::remove_file(fake.join("slow")).unwrap();
         let grants: Vec<DeviceStreamGrant> = starters.into_iter().map(|t| t.join().unwrap().unwrap()).collect();
         assert!(grants.iter().all(|g| (g.port, &g.token) == (grants[0].port, &grants[0].token)));
         let mut ids: Vec<&str> = grants.iter().map(|g| g.stream.as_str()).collect();
@@ -1705,6 +1706,7 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
             .collect();
         wait_for("the device to be reserved", || !k.hub.devices().starting.is_empty());
         k.hub.device_stop_server(BOOTED).unwrap();
+        std::fs::remove_file(fake.join("slow")).unwrap();
         for t in starters {
             assert!(matches!(t.join().unwrap(), Err(HubError::Conflict(_))));
         }
@@ -1712,7 +1714,6 @@ exec /usr/bin/perl -MIO::Socket::INET -e '$s=IO::Socket::INET->new(LocalAddr=>"1
         assert!(k.hub.devices().starting.is_empty());
         assert_eq!(records(&fake, "args").len(), 1, "started once");
         // The next start starts afresh.
-        std::fs::remove_file(fake.join("slow")).unwrap();
         start(&k, BOOTED).unwrap();
         k.hub.close_all_devices();
     }
