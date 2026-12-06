@@ -187,7 +187,7 @@ kbd { background: var(--panel-3); border-radius: var(--r-sm); padding: 0 4px; co
 .crumbs li { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .crumbs li + li::before { content: "›"; color: var(--faint); margin-right: 6px; }
 .crumbs [aria-current] { color: var(--text); font-weight: 600; }
-.crumbs li:nth-child(n + 3) { max-width: 280px; }
+.crumbs li:nth-child(n + 2) { max-width: 280px; }
 .modes { display: flex; gap: 2px; margin-left: var(--s2); }
 .modes button { background: none; border: none; border-radius: var(--r); height: 26px; padding: 0 10px; color: var(--muted); cursor: pointer; }
 .modes button:hover:not(:disabled) { color: var(--text); }

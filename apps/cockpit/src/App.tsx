@@ -588,7 +588,7 @@ export function App({ env: given }: { env: Env }) {
     [leave],
   );
   const closePalette = useCallback(() => setPalette(false), []);
-  // Where the person is: Home › project › task (or the view).
+  // Where the person is: project › task (or the view). Home has no crumb: the brand is Home.
   // One string (repo, then title): App renders when they change, not on every event of the task.
   const shownTask = useCockpitSelect(
     env.cockpit,
@@ -597,7 +597,7 @@ export function App({ env: given }: { env: Env }) {
       return x ? `${x.repo_path}\n${x.title}` : "";
     }, [taskId]),
   );
-  const crumbs: string[] = [t("nav.home")];
+  const crumbs: string[] = [];
   if (mode === "detail" && shownTask) {
     const [repo, ...title] = shownTask.split("\n");
     crumbs.push(repoName(repo), title.join("\n"));
@@ -614,7 +614,7 @@ export function App({ env: given }: { env: Env }) {
           <DeleteScope>
           <div className="app">
             <header className="topbar">
-              {/* The mark is the way Home (⌘1). */}
+              {/* The mark is the way Home (⌘1), and the only "Home" in the bar. */}
               <button
                 className="brand-home"
                 aria-label={t("nav.home")}
@@ -627,15 +627,17 @@ export function App({ env: given }: { env: Env }) {
                   Mirante
                 </span>
               </button>
-              <nav aria-label={t("top.breadcrumb")}>
-                <ol className="crumbs">
-                  {crumbs.map((c, i) => (
-                    <li key={i} aria-current={i === crumbs.length - 1 ? "page" : undefined} title={c}>
-                      {c}
-                    </li>
-                  ))}
-                </ol>
-              </nav>
+              {crumbs.length > 0 && (
+                <nav aria-label={t("top.breadcrumb")}>
+                  <ol className="crumbs">
+                    {crumbs.map((c, i) => (
+                      <li key={i} aria-current={i === crumbs.length - 1 ? "page" : undefined} title={c}>
+                        {c}
+                      </li>
+                    ))}
+                  </ol>
+                </nav>
+              )}
               <nav aria-label={t("nav.views")} className="modes">
                 <button aria-pressed={mode === "detail"} disabled={!taskId} onClick={() => setMode("detail")}>
                   {t("nav.detail")}

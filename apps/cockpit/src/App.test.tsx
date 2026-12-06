@@ -379,8 +379,9 @@ describe("App", () => {
   it("the top bar says where you are, the daemon's health and what needs you; the status line the view's keys", async () => {
     setup({}, [task("a", { status: "needs_you", repo_path: "/repos/shop" }), task("w", { status: "working" })]);
     const crumbs = () => within(screen.getByRole("navigation", { name: "Where you are" })).getAllByRole("listitem");
-    expect(crumbs().map((c) => c.textContent)).toEqual(["Home"]);
-    expect(crumbs()[0]).toHaveAttribute("aria-current", "page");
+    // On Home the brand says where you are (pressed); no "Home" crumb beside it.
+    expect(screen.queryByRole("navigation", { name: "Where you are" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Home" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("img", { name: "Daemon running" })).toBeInTheDocument();
     const badge = screen.getByRole("button", { name: /^Next/ });
     expect(badge).toHaveTextContent("1 needs you");
@@ -388,8 +389,8 @@ describe("App", () => {
     expect(line).toHaveTextContent(/next · .*commands · .*dispatch/);
     await userEvent.click(badge);
     expect(screen.getByRole("main", { name: "Task goal of a" })).toBeInTheDocument();
-    expect(crumbs().map((c) => c.textContent)).toEqual(["Home", "shop", "goal of a"]);
-    expect(crumbs()[2]).toHaveAttribute("aria-current", "page");
+    expect(crumbs().map((c) => c.textContent)).toEqual(["shop", "goal of a"]);
+    expect(crumbs()[1]).toHaveAttribute("aria-current", "page");
     expect(line).toHaveTextContent(/steer · .*queue · Esc back/);
   });
 
@@ -761,6 +762,13 @@ describe("App", () => {
       // The launch splash's mark, still (no draw-in in the bar), in its two tones.
       expect(home.querySelector("svg.ribbon.ribbon-still:not(.ribbon-mono) .ribbon-front")).not.toBeNull();
       expect(within(screen.getByRole("navigation", { name: "Views" })).queryByRole("button", { name: /Home/ })).toBeNull();
+      // The word "Home" shows nowhere in the bar: the brand (Mirante) is the way Home.
+      expect(screen.getByRole("banner")).not.toHaveTextContent(/Home/);
+      expect(screen.getAllByRole("button", { name: "Home" })).toHaveLength(1);
+      // ⌘K still has Go to Home.
+      fireEvent.keyDown(window, { key: "k", ...mod });
+      expect(within(screen.getByRole("listbox")).getByRole("option", { name: /Go to Home/ })).toBeInTheDocument();
+      fireEvent.keyDown(screen.getByRole("combobox", { name: "Command" }), { key: "Escape" });
       expect(screen.queryByRole("button", { name: /Home ⌘1|Home Ctrl\+1/ })).toBeNull();
       fireEvent.keyDown(window, { key: "g", ...mod });
       expect(home).toHaveAttribute("aria-pressed", "false");
