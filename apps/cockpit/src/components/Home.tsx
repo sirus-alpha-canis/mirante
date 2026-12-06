@@ -9,6 +9,7 @@ import { columnLabel, type Column, type Project } from "../store/select";
 import { type Key, t, tn, useT } from "../lib/i18n";
 import type { State } from "../store/state";
 import { AgentCard } from "./AgentCard";
+import { DeleteScope } from "./DeleteTask";
 import { type ComposerForm, DispatchComposer, loadAgent, saveAgent } from "./DispatchComposer";
 import { LeftRail } from "./LeftRail";
 import { ProjectChip } from "./ProjectChip";
@@ -258,6 +259,7 @@ export const Home = memo(function Home(props: {
     );
   };
   return (
+    <DeleteScope>
     <div className="home">
       <LeftRail
         projects={props.projects}
@@ -297,5 +299,6 @@ export const Home = memo(function Home(props: {
         />
       </main>
     </div>
+    </DeleteScope>
   );
 });

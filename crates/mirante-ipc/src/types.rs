@@ -638,7 +638,10 @@ pub struct TaskRef {
 /// `task.archive`: a task with open threads or agent-proposed children is refused (a
 /// conflict naming them) unless `cascade`, which archives them first, all or nothing (a
 /// dirty one, or a live one without `stop`, refuses before anything is archived). `stop`
-/// ends the live sessions first. `{ "task": … }` alone is the plain archive.
+/// ends the live sessions first. `force` removes worktrees that hold uncommitted work,
+/// discarding it (sent only after the person confirmed that; without it such a worktree
+/// refuses with `code::UNCOMMITTED`). Branches are kept either way. `{ "task": … }` alone
+/// is the plain archive.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveTask {
     pub task: String,
@@ -646,6 +649,8 @@ pub struct ArchiveTask {
     pub cascade: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stop: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

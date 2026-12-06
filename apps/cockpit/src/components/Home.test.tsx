@@ -97,6 +97,22 @@ const daemonStatus = (claude_inline_answers: boolean): DaemonStatus => ({
 });
 
 describe("Home (V3 group chat)", () => {
+  it("every card and row has its Delete task; deleting asks first, then the task leaves Home", async () => {
+    const h = setup({ "task.archive": (p: Record<string, unknown>) => task(String(p.task), { lifecycle: "archived", live: false }) }, [
+      task("a", { status: "working" }),
+      task("b", { status: "needs_you", needs_you: 1 }),
+    ]);
+    const card = screen.getByRole("article", { name: /feat\/b/ });
+    expect(within(screen.getByRole("article", { name: /feat\/a/ })).getByRole("button", { name: "Delete task goal of a" })).toBeInTheDocument();
+    await userEvent.click(within(card).getByRole("button", { name: "Delete task goal of b" }));
+    const box = screen.getByRole("alertdialog", { name: "Delete task?" });
+    expect(box).toHaveTextContent("“goal of b” is removed from Mirante");
+    await userEvent.click(within(box).getByRole("button", { name: "Delete task" }));
+    expect(sent(h)).toContainEqual(["task.archive", { task: "b", stop: true }]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByRole("article", { name: /feat\/b/ })).toBeNull();
+  });
+
   it("the form dispatches: agent, repo, goal, and a branch named after the goal", async () => {
     const h = setup({ "task.create": task("new", { branch: "mirante/leia" }), "session.start": { boot: "booting" } });
     await chooseAgent("Codex");

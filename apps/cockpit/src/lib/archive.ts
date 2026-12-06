@@ -51,11 +51,18 @@ export async function archiveTasks(env: Pick<Env, "rpc" | "cockpit">, tasks: Tas
   return failed;
 }
 
-/** `task.archive` of one task from its Detail: with `children` (its open threads and
- * sub-tasks, which the person saw listed), a cascade; live sessions are stopped by the
- * daemon after it checked every one (all or nothing). The archived view goes into the store. */
-export async function archiveTask(env: Pick<Env, "rpc" | "cockpit">, t: TaskView, children: TaskView[]): Promise<void> {
-  const params = children.length > 0 ? { task: t.id, cascade: true, stop: true } : { task: t.id, stop: true };
+/** Deleting a task (`task.archive`): with `children` (its open threads and sub-tasks, which
+ * the person saw listed), a cascade; live sessions are stopped by the daemon after it
+ * checked every one (all or nothing). `force` (only after the person confirmed it) discards
+ * uncommitted work instead of refusing it ([`refusedForUncommitted`]). The archived view
+ * goes into the store. */
+export async function deleteTask(env: Pick<Env, "rpc" | "cockpit">, t: TaskView, children: TaskView[], force = false): Promise<void> {
+  const params: Record<string, unknown> = { task: t.id, stop: true };
+  if (children.length > 0) params.cascade = true;
+  if (force) params.force = true;
   const v = await env.rpc<TaskView>(M.taskArchive, params);
   if (v) env.cockpit.dispatch({ type: "task", view: v });
 }
+
+/** The daemon refused because a worktree holds uncommitted work (nothing was removed). */
+export const refusedForUncommitted = (e: unknown) => e instanceof DaemonError && e.code === RpcCode.UNCOMMITTED;

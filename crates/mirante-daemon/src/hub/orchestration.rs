@@ -667,7 +667,7 @@ pub(crate) mod tests {
     }
 
     fn archive(k: &Kit, task: &str, cascade: bool, stop: bool) -> Result<TaskView> {
-        k.hub.archive_with(ArchiveTask { task: task.into(), cascade, stop })
+        k.hub.archive_with(ArchiveTask { task: task.into(), cascade, stop, force: false })
     }
 
     /// Dogfood finding 2: archiving a parent neither refused nor cascaded.
@@ -735,7 +735,7 @@ pub(crate) mod tests {
         let (p, th, c) = family(&k);
         std::fs::write(Path::new(&th.task.worktree_path).join("wip.txt"), "x").unwrap();
         let e = archive(&k, &p.task.id, true, true).unwrap_err();
-        let HubError::Conflict(m) = &e else { panic!("{e:?}") };
+        let HubError::Uncommitted(m) = &e else { panic!("{e:?}") };
         assert!(m.contains(&th.task.branch) && m.contains("uncommitted") && m.contains("nothing was archived"), "{m}");
         assert!(!m.contains(&c.task.branch), "{m}");
         for id in [&p.task.id, &th.task.id, &c.task.id] {
@@ -748,6 +748,19 @@ pub(crate) mod tests {
         let e = archive(&k, &p.task.id, true, true).unwrap_err();
         assert!(e.to_string().contains(&p.task.branch) && e.to_string().contains("nothing was archived"), "{e}");
         assert_ne!(lifecycle(&k, &th.task.id), Lifecycle::Archived);
+    }
+
+    #[test]
+    fn a_forced_cascade_deletes_a_dirty_family_after_confirmation() {
+        let k = Kit::new();
+        let (p, th, c) = family(&k);
+        std::fs::write(Path::new(&th.task.worktree_path).join("wip.txt"), "x").unwrap();
+        std::fs::write(Path::new(&p.task.worktree_path).join("wip.txt"), "x").unwrap();
+        k.hub.archive_with(ArchiveTask { task: p.task.id.clone(), cascade: true, stop: true, force: true }).unwrap();
+        for id in [&p.task.id, &th.task.id, &c.task.id] {
+            assert_eq!(lifecycle(&k, id), Lifecycle::Archived);
+        }
+        assert!(!Path::new(&th.task.worktree_path).exists() && !Path::new(&p.task.worktree_path).exists());
     }
 
     #[test]

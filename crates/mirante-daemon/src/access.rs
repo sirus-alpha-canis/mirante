@@ -279,6 +279,22 @@ mod tests {
         assert!(check(method::RULES_LAYERS, &Identity::Person).is_ok());
     }
 
+    /// Archiving, and its `force` that discards a worktree's uncommitted work, is a
+    /// person's: an agent (even for its own task) or an unverified caller never deletes a
+    /// task or throws its work away.
+    #[test]
+    fn archive_and_its_force_are_a_persons_only() {
+        assert_eq!(access_of(method::TASK_ARCHIVE), Access::Person);
+        for who in [
+            Identity::Agent { task: Some("t".into()) },
+            Identity::Agent { task: None },
+            Identity::Unverified("x".into()),
+        ] {
+            assert_eq!(check(method::TASK_ARCHIVE, &who).unwrap_err().code, code::FORBIDDEN, "{who:?}");
+        }
+        assert!(check(method::TASK_ARCHIVE, &Identity::Person).is_ok());
+    }
+
     /// Attachments are a person's: an agent (even for its own task) or an unverified caller
     /// never stores, imports or removes one.
     #[test]

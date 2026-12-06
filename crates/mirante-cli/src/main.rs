@@ -1261,7 +1261,7 @@ fn run(cmd: Cmd) -> Res {
             let was_live = stop && c.call::<TaskView>(method::TASK_GET, TaskRef { task: task.clone() })?.live;
             // The daemon checks first (its open threads and sub-tasks: refused, or with
             // --cascade each one checked), then ends the live sessions and archives.
-            let v: TaskView = c.call(method::TASK_ARCHIVE, ArchiveTask { task, cascade, stop })?;
+            let v: TaskView = c.call(method::TASK_ARCHIVE, ArchiveTask { task, cascade, stop, force: false })?;
             if was_live {
                 println!("{} stopped", render::short(&v.task.id));
             }

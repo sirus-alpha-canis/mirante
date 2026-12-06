@@ -70,7 +70,7 @@ describe("Detail (V1 classic)", () => {
     const h = setup();
     const nav = screen.getByRole("navigation", { name: "Tasks" });
     expect(within(nav).getAllByRole("heading").map((x) => x.textContent)).toEqual(["shop", "Needs you", "Working"]);
-    await userEvent.click(within(nav).getByRole("button", { name: /goal of b/ }));
+    await userEvent.click(within(nav).getByRole("button", { name: /^goal of b/ }));
     expect(h.onSelect).toHaveBeenCalledWith("b");
   });
 
@@ -318,21 +318,55 @@ describe("Detail (V1 classic)", () => {
     expect(h.calls).toContainEqual(["session.stop", { task: "a" }]);
   });
 
-  it("Archive asks first; a task without children is archived alone", async () => {
+  it("Delete task asks first in a dialog that says what goes; Cancel deletes nothing", async () => {
     const h = setup({ "task.archive": (p: Record<string, unknown>) => task(String(p.task), { lifecycle: "archived", live: false }) });
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    const box = screen.getByRole("group", { name: "Confirm archive" });
-    expect(box).toHaveTextContent("Archive this task? Its worktree is removed (a live session is stopped first); the branch is kept.");
+    await userEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    const box = screen.getByRole("alertdialog", { name: "Delete task?" });
+    expect(box).toHaveTextContent("“goal of a” is removed from Mirante: its worktree is deleted. The branch feat/a is kept, with its commits. Its live session is stopped first.");
+    expect(within(box).getByRole("button", { name: "Cancel" })).toHaveFocus();
     expect(h.calls.map((c) => c[0])).not.toContain("task.archive");
     await userEvent.click(within(box).getByRole("button", { name: "Cancel" }));
-    expect(screen.queryByRole("group", { name: "Confirm archive" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    expect(screen.getByRole("button", { name: "Archive the task" })).toHaveClass("btn-danger");
-    await userEvent.click(screen.getByRole("button", { name: "Archive the task" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    await userEvent.keyboard("{Escape}");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    const confirm = within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete task" });
+    expect(confirm).toHaveClass("btn-danger");
+    await userEvent.click(confirm);
     expect(h.calls).toContainEqual(["task.archive", { task: "a", stop: true }]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
-  it("archiving a parent lists its open threads and sub-tasks, then archives them all (or nothing on Cancel)", async () => {
+  it("a never-started task is deleted at once after the confirm", async () => {
+    const h = makeEnv({ "task.archive": (p: Record<string, unknown>) => task(String(p.task), { lifecycle: "archived", live: false }) });
+    h.load([task("a", { lifecycle: "created", live: false })]);
+    const onDeleted = vi.fn();
+    renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} onDeleted={onDeleted} />);
+    await userEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    const box = screen.getByRole("alertdialog", { name: "Delete task?" });
+    expect(box).toHaveTextContent("“goal of a” never started: it is removed from Mirante.");
+    expect(box).not.toHaveTextContent("session is stopped");
+    await userEvent.click(within(box).getByRole("button", { name: "Delete task" }));
+    expect(h.calls.filter((c) => c[0] === "task.archive")).toEqual([["task.archive", { task: "a", stop: true }]]);
+    expect(onDeleted).toHaveBeenCalledWith("a");
+  });
+
+  it("each task in the list has its own Delete (keyboard-reachable)", async () => {
+    const h = setup({ "task.archive": (p: Record<string, unknown>) => task(String(p.task), { lifecycle: "archived", live: false }) });
+    const nav = screen.getByRole("navigation", { name: "Tasks" });
+    const del = within(nav).getByRole("button", { name: "Delete task goal of b" });
+    del.focus();
+    await userEvent.keyboard("{Enter}");
+    const box = screen.getByRole("alertdialog", { name: "Delete task?" });
+    expect(box).toHaveTextContent("goal of b");
+    await userEvent.click(within(box).getByRole("button", { name: "Delete task" }));
+    expect(h.calls).toContainEqual(["task.archive", { task: "b", stop: true }]);
+    // Gone from the list.
+    expect(within(nav).queryByRole("button", { name: /^goal of b/ })).toBeNull();
+  });
+
+  it("deleting a parent lists its open threads and sub-tasks, then deletes them all (or nothing on Cancel)", async () => {
     const h = makeEnv({ "task.archive": (p: Record<string, unknown>) => task(String(p.task), { lifecycle: "archived", live: false }) });
     h.load([
       task("a", { status: "working" }),
@@ -341,25 +375,53 @@ describe("Detail (V1 classic)", () => {
       task("x", { title: "old one", parent_id: "a", child_kind: "thread", lifecycle: "archived", live: false }),
     ]);
     renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} />);
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    const box = screen.getByRole("group", { name: "Confirm archive" });
-    expect(box).toHaveTextContent("This task has 2 open threads or sub-tasks; they are archived with it, first (live sessions are stopped):");
+    const head = screen.getByRole("banner");
+    await userEvent.click(within(head).getByRole("button", { name: "Delete task" }));
+    const box = screen.getByRole("alertdialog");
+    expect(box).toHaveTextContent("2 open threads or sub-tasks are deleted with it (live sessions are stopped):");
     const items = within(within(box).getByRole("list", { name: "Its open threads and sub-tasks" })).getAllByRole("listitem");
     expect(items.map((i) => i.textContent)).toEqual(["Thread: review PR 12 (feat/a--1-review) · live", "Sub-task: split the tests (feat/a--2-tests)"]);
     await userEvent.click(within(box).getByRole("button", { name: "Cancel" }));
     expect(h.calls.map((c) => c[0])).not.toContain("task.archive");
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await userEvent.click(screen.getByRole("button", { name: "Archive all (3)" }));
+    await userEvent.click(within(head).getByRole("button", { name: "Delete task" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete all (3)" }));
     expect(h.calls.filter((c) => c[0] === "task.archive")).toEqual([["task.archive", { task: "a", cascade: true, stop: true }]]);
   });
 
-  it("a cascade the daemon refuses (a dirty child) says why and archives nothing", async () => {
-    const h = makeEnv({ "task.archive": rpcError(RpcCode.CONFLICT, "these tasks hold uncommitted work (nothing was archived; commit or discard it first): feat/a--1-review") });
-    h.load([task("a", { status: "working" }), task("t", { branch: "feat/a--1-review", parent_id: "a", child_kind: "thread" })]);
+  it("uncommitted work: the refusal says so, and only Delete anyway discards it", async () => {
+    let n = 0;
+    const h = makeEnv({
+      "task.archive": (p: Record<string, unknown>) =>
+        n++ === 0
+          ? rpcError(RpcCode.UNCOMMITTED, "uncommitted changes in /wt/a:\n?? wip.txt")
+          : task(String(p.task), { lifecycle: "archived", live: false }),
+    });
+    h.load([task("a", { status: "idle", live: false })]);
     renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} />);
-    await userEvent.click(screen.getByRole("button", { name: "Archive" }));
-    await userEvent.click(screen.getByRole("button", { name: "Archive all (2)" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("nothing was archived; commit or discard it first): feat/a--1-review");
+    await userEvent.click(within(screen.getByRole("banner")).getByRole("button", { name: "Delete task" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete task" }));
+    const box = screen.getByRole("alertdialog");
+    const alert = await within(box).findByRole("alert");
+    expect(alert).toHaveTextContent("Not deleted: there is uncommitted work in the worktree. Delete anyway discards it for good");
+    expect(alert).toHaveTextContent("?? wip.txt");
+    const anyway = within(box).getByRole("button", { name: "Delete anyway" });
+    expect(anyway).toHaveClass("btn-danger");
+    await userEvent.click(anyway);
+    expect(h.calls.filter((c) => c[0] === "task.archive")).toEqual([
+      ["task.archive", { task: "a", stop: true }],
+      ["task.archive", { task: "a", stop: true, force: true }],
+    ]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("another refusal says why and deletes nothing", async () => {
+    const h = makeEnv({ "task.archive": rpcError(RpcCode.CONFLICT, "task feat/a is being archived") });
+    h.load([task("a", { status: "working" })]);
+    renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} />);
+    await userEvent.click(within(screen.getByRole("banner")).getByRole("button", { name: "Delete task" }));
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Delete task" }));
+    expect(await within(screen.getByRole("alertdialog")).findByRole("alert")).toHaveTextContent("task feat/a is being archived");
+    expect(within(screen.getByRole("alertdialog")).queryByRole("button", { name: "Delete anyway" })).toBeNull();
   });
 
   it("a session action runs once while in flight, and a later success clears the error", async () => {

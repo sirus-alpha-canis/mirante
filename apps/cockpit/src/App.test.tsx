@@ -204,6 +204,24 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: "Detail" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  it("⌘K deletes a task after the confirm; its open Detail goes back Home", async () => {
+    const h = setup({ "task.archive": (p: Record<string, unknown>) => task(String(p.task), { repo_path: "/repos/other", lifecycle: "archived", live: false }) });
+    fireEvent.keyDown(window, { key: "k", ...mod });
+    await userEvent.type(screen.getByRole("combobox", { name: "Command" }), "goal of z{Enter}");
+    expect(screen.getByRole("main", { name: "Task goal of z" })).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "k", ...mod });
+    await userEvent.type(screen.getByRole("combobox", { name: "Command" }), "Delete task: goal of z{Enter}");
+    const box = screen.getByRole("alertdialog", { name: "Delete task?" });
+    expect(within(box).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await userEvent.click(within(box).getByRole("button", { name: "Delete task" }));
+    expect(h.calls).toContainEqual(["task.archive", { task: "z", stop: true }]);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByRole("button", { name: "Home" })).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(window, { key: "k", ...mod });
+    await userEvent.type(screen.getByRole("combobox", { name: "Command" }), "goal of z");
+    expect(within(screen.getByRole("dialog")).queryByRole("option")).toBeNull();
+  });
+
   it("the grid toggles back to the view it came from", async () => {
     setup();
     fireEvent.keyDown(window, { key: "k", ...mod });

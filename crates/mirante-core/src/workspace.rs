@@ -534,6 +534,31 @@ pub fn remove(mgr: &WorktreeManager, workspace: &Path, repos: &[TaskRepo]) -> Re
     remove_folder(&ws)
 }
 
+/// [`remove`] that discards the uncommitted work instead of refusing it, only after the
+/// person confirmed it (a task deleted anyway): each repo's worktree is still checked
+/// against a swap ([`repo_dir`]) and removed with its changes, then the workspace folder
+/// goes with whatever the agent left in it. Branches are kept.
+pub fn remove_discarding(mgr: &WorktreeManager, workspace: &Path, repos: &[TaskRepo]) -> Result<()> {
+    let root = worktree::resolve(&mgr.workspaces())?;
+    let ws = worktree::resolve(workspace)?;
+    if ws == root || !ws.starts_with(&root) {
+        return Err(CoreError::OutsideRoot { path: ws.display().to_string(), root: root.display().to_string() });
+    }
+    for r in repos {
+        if repo_dir(mgr, workspace, r)?.is_some() {
+            mgr.remove_discarding(Path::new(&r.repo_path), Path::new(&r.worktree_path))?;
+        }
+    }
+    // The folder itself must not be a link (its contents would be elsewhere).
+    match std::fs::symlink_metadata(&ws) {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(&ws)?,
+        Ok(_) => return Err(bad(format!("{} is not a folder", ws.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,6 +595,23 @@ mod tests {
     fn sel(g: &Path, names: &[&str], root: &Path) -> Vec<Selected> {
         let paths: Vec<String> = names.iter().map(|n| g.join(n).to_string_lossy().into_owned()).collect();
         validate_selection(g, &paths, root).unwrap()
+    }
+
+    #[test]
+    fn remove_discarding_takes_dirty_repos_and_the_agents_files_and_keeps_the_branch() {
+        let d = TempDir::new("ws-discard");
+        let g = group(&d);
+        let mgr = WorktreeManager::new(&d.path().join("wt"));
+        let s = sel(&g, &["web-shop", "api-gateway"], mgr.root());
+        let c = create(&mgr, &g, &s, "mirante/wip", Some("HEAD")).unwrap();
+        std::fs::write(Path::new(&c.repos[0].worktree_path).join("README.md"), "edited\n").unwrap();
+        std::fs::write(c.workspace.join("scratch.md"), "agent notes\n").unwrap();
+        assert!(matches!(remove(&mgr, &c.workspace, &c.repos), Err(CoreError::DirtyWorkspace { .. })));
+        remove_discarding(&mgr, &c.workspace, &c.repos).unwrap();
+        assert!(!c.workspace.exists());
+        for r in &c.repos {
+            sh(Path::new(&r.repo_path), &["rev-parse", "--verify", "--quiet", "refs/heads/mirante/wip"]);
+        }
     }
 
     #[test]
@@ -718,7 +760,8 @@ mod tests {
         let d = TempDir::new("ws-dirty");
         let g = group(&d);
         let mgr = WorktreeManager::new(&d.path().join("wt"));
-        let c = create(&mgr, &g, &sel(&g, &["web-shop", "api-gateway", "docs"], mgr.root()), "mirante/d", None).unwrap();
+        let c =
+            create(&mgr, &g, &sel(&g, &["web-shop", "api-gateway", "docs"], mgr.root()), "mirante/d", None).unwrap();
         std::fs::write(Path::new(&c.repos[0].worktree_path).join("wip.txt"), "x\n").unwrap();
         std::fs::write(Path::new(&c.repos[2].worktree_path).join("README.md"), "changed\n").unwrap();
         let e = remove(&mgr, &c.workspace, &c.repos).unwrap_err();

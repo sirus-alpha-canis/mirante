@@ -179,9 +179,9 @@ impl Hub {
             (id, open)
         };
         let id = id.as_str();
-        self.check_archivable(&open, false)?;
+        self.check_archivable(&open, false, false)?;
         for t in &open {
-            self.archive_one(&t.id).map_err(|e| {
+            self.archive_one(&t.id, false).map_err(|e| {
                 HubError::Conflict(format!("archiving {} failed: {e} (the tasks before it are archived)", t.branch))
             })?;
         }

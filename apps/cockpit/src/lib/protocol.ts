@@ -727,6 +727,9 @@ export const RpcCode = {
   BUSY: 7,
   /** Mirante typed nothing: answer the Claude dialog in the agent's terminal. */
   ANSWER_IN_TERMINAL: 8,
+  /** `task.archive` refused: a worktree holds uncommitted work (nothing was removed or
+   * stopped); `force` discards it. */
+  UNCOMMITTED: 9,
 } as const;
 
 /** `mirante_ipc::types::method` (the ones the cockpit may call). */

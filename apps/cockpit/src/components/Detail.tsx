@@ -3,8 +3,7 @@ import { shallow, useEnv, useLive, useSelect } from "../env";
 import { isHibernated } from "../lib/memguard";
 import { collapseRepeats, summarizeSteps } from "../lib/feed";
 import { inboxOf } from "../lib/inbox";
-import { type Key, tn, useLang, useT } from "../lib/i18n";
-import { archiveTask } from "../lib/archive";
+import { type Key, useLang, useT } from "../lib/i18n";
 import { M, type TaskView } from "../lib/protocol";
 import type { FeedItem, State } from "../store/state";
 import { useDnaKey, useDnaRev } from "../lib/useDna";
@@ -34,6 +33,7 @@ import { type ThreadApi, ThreadContext } from "./threadContext";
 import { NewThreadDialog } from "./NewThreadDialog";
 import { ThreadHeader } from "./ThreadHeader";
 import { OrchestrationPanel } from "./OrchestrationPanel";
+import { DeleteScope, DeleteTaskButton, useDeleteTask } from "./DeleteTask";
 
 const GROUPS: Column[] = ["needs_you", "working", "review", "idle"];
 const TABS = ["Steps", "Terminal", "Diff", "Memory"] as const;
@@ -119,7 +119,7 @@ const TaskList = memo(function TaskList({ selected, onSelect }: { selected: stri
               <h3>{columnLabel(g)}</h3>
               <ul>
                 {tasks.map((t) => (
-                  <li key={t.id}>
+                  <li key={t.id} className="rail-row task-row">
                     <button
                       className={`rail-item ${t.id === selected ? "selected" : ""}`}
                       aria-current={t.id === selected ? "page" : undefined}
@@ -130,6 +130,7 @@ const TaskList = memo(function TaskList({ selected, onSelect }: { selected: stri
                         @{t.agent} · {t.branch}
                       </span>
                     </button>
+                    <DeleteTaskButton taskId={t.id} title={t.title} />
                   </li>
                 ))}
               </ul>
@@ -274,7 +275,7 @@ function Actions({ t }: { t: TaskView }) {
         </>
       )}
       <HibernateButton t={t} />
-      <ArchiveAction t={t} />
+      <DeleteAction t={t} />
       {error && (
         <span className="error" role="alert">
           {error}
@@ -284,69 +285,16 @@ function Actions({ t }: { t: TaskView }) {
   );
 }
 
-/** Archive, asked inline first. A parent's open threads and sub-tasks are listed, and
- * "Archive all (N)" archives them with it (the daemon checks every one before archiving
- * any, and refuses a dirty one); Cancel archives nothing. */
-function ArchiveAction({ t }: { t: TaskView }) {
-  const env = useEnv();
+/** Delete task: the confirm dialog (it says what goes, and offers Delete anyway when the
+ * worktree holds uncommitted work). */
+function DeleteAction({ t }: { t: TaskView }) {
+  const ask = useDeleteTask();
   const tt = useT();
-  const live = useLive();
-  const children = useSelect(
-    useCallback((s: State) => Object.values(s.tasks).filter((x) => x.parent_id === t.id && x.lifecycle !== "archived"), [t.id]),
-    shallow,
-  );
-  const [asking, setAsking] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  if (t.lifecycle === "archived") return null;
-  const archive = async () => {
-    if (busy || !live) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await archiveTask(env, t, children);
-      setAsking(false);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  if (!asking) {
-    return (
-      <button className="btn btn-small" disabled={!live} onClick={() => (setError(null), setAsking(true))}>
-        {tt("detail.archive")}
-      </button>
-    );
-  }
+  if (!ask || t.lifecycle === "archived") return null;
   return (
-    <span role="group" aria-label={tt("detail.confirmArchive")} className="archive-confirm">
-      {children.length === 0 ? (
-        <span className="small">{tt("detail.archiveQuestion")}</span>
-      ) : (
-        <>
-          <span className="small">{tn(children.length, "detail.archiveChildrenOne", "detail.archiveChildrenMany")}</span>{" "}
-          <span role="list" aria-label={tt("detail.archiveChildrenList")} className="archive-children small">
-            {children.map((c) => (
-              <span role="listitem" key={c.id}>
-                {`${tt(c.child_kind === "spawn" ? "detail.childSpawn" : "detail.childThread")}: ${c.title} (${c.branch})${c.live ? ` · ${tt("detail.childLive")}` : ""}`}
-              </span>
-            ))}
-          </span>
-        </>
-      )}{" "}
-      <button className="btn btn-small btn-danger" disabled={busy || !live} onClick={() => void archive()}>
-        {children.length === 0 ? tt("detail.archiveTask") : tt("detail.archiveAll", { n: children.length + 1 })}
-      </button>
-      <button className="btn btn-small" disabled={busy} onClick={() => setAsking(false)}>
-        {tt("ui.cancel")}
-      </button>
-      {error && (
-        <span className="error" role="alert">
-          {error}
-        </span>
-      )}
-    </span>
+    <button className="btn btn-small" onClick={() => ask(t.id)}>
+      {tt("delete.action")}
+    </button>
   );
 }
 
@@ -433,6 +381,7 @@ export function Detail({
   inlineAnswers = false,
   onTab,
   onRules,
+  onDeleted,
 }: {
   taskId: string;
   onSelect(id: string): void;
@@ -443,6 +392,8 @@ export function Detail({
   onTab?(tab: Tab): void;
   /** "Rules this agent received": the Rules view, for this task. */
   onRules?(id: string): void;
+  /** A task was deleted here (rendered alone: the app's own scope tells it instead). */
+  onDeleted?(id: string): void;
 }) {
   const [tab, setTab] = useState<Tab>(initialTab ?? "Steps");
   useEffect(() => onTab?.(tab), [tab, onTab]);
@@ -572,6 +523,7 @@ export function Detail({
   // Its own key: it moves between the overlay and the column, beside the composer's `t.id`.
   const queue = t?.live && <QueueList key={`queue-${t.id}`} t={t} />;
   return (
+    <DeleteScope onDeleted={onDeleted}>
     <div className="detail">
       <TaskList selected={taskId} onSelect={onSelect} />
       {!t ? (
@@ -715,5 +667,6 @@ export function Detail({
         </PaneContext.Provider>
       )}
     </div>
+    </DeleteScope>
   );
 }

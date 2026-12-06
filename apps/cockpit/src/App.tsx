@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Brain } from "./components/Brain";
 import { CommandBar, type Command } from "./components/CommandBar";
+import { DeleteScope, useDeleteTask } from "./components/DeleteTask";
 import { Detail } from "./components/Detail";
 import { Grid } from "./components/Grid";
 import { Home } from "./components/Home";
@@ -127,22 +128,23 @@ function Palette(props: {
 }) {
   const t = useT();
   const tasks = useSelect(selectTasks);
+  const askDelete = useDeleteTask();
   const { base, inlineAnswers, onOpen } = props;
-  const commands = useMemo(
-    () => [
+  const commands = useMemo(() => {
+    const open = Object.values(tasks).filter((x) => x.lifecycle !== "archived");
+    return [
       ...base,
-      ...Object.values(tasks)
-        .filter((x) => x.lifecycle !== "archived")
-        .map((x) =>
-          // A Claude request is answered in its own TUI unless the daemon types answers (a
-          // trust prompt is not: its card answers it here).
-          needsYou(x) && x.boot !== "trust_prompt" && x.agent === "claude" && !inlineAnswers
-            ? { id: `t-${x.id}`, label: t("cmd.answer", { title: x.title, branch: x.branch }), run: () => onOpen(x.id, "Terminal") }
-            : { id: `t-${x.id}`, label: t("cmd.open", { title: x.title, agent: x.agent, branch: x.branch }), run: () => onOpen(x.id) },
-        ),
-    ],
-    [base, tasks, inlineAnswers, onOpen, t],
-  );
+      ...open.map((x) =>
+        // A Claude request is answered in its own TUI unless the daemon types answers (a
+        // trust prompt is not: its card answers it here).
+        needsYou(x) && x.boot !== "trust_prompt" && x.agent === "claude" && !inlineAnswers
+          ? { id: `t-${x.id}`, label: t("cmd.answer", { title: x.title, branch: x.branch }), run: () => onOpen(x.id, "Terminal") }
+          : { id: `t-${x.id}`, label: t("cmd.open", { title: x.title, agent: x.agent, branch: x.branch }), run: () => onOpen(x.id) },
+      ),
+      // Deleting asks first (its dialog opens once the bar has closed).
+      ...(askDelete ? open.map((x) => ({ id: `d-${x.id}`, label: t("cmd.delete", { title: x.title, branch: x.branch }), run: () => askDelete(x.id) })) : []),
+    ];
+  }, [base, tasks, inlineAnswers, onOpen, t, askDelete]);
   return <CommandBar commands={commands} onClose={props.onClose} onDispatch={props.onDispatch} />;
 }
 
@@ -371,9 +373,12 @@ export function App({ env: given }: { env: Env }) {
     setForm((f) => (f.picked === null && f.group === null ? f : { ...f, picked: null, group: null, checked: null }));
   }, [current]);
 
-  // A remembered (or open) detail whose task is gone, once the daemon's tasks are known:
-  // back to Home (the one behaviour for a task that disappears).
-  const gone = useCockpitSelect(env.cockpit, useCallback((s: State) => s.bootId !== null && !!taskId && !s.tasks[taskId], [taskId]));
+  // A remembered (or open) detail whose task is gone or deleted (archived), once the
+  // daemon's tasks are known: back to Home (the one behaviour for a task that disappears).
+  const gone = useCockpitSelect(
+    env.cockpit,
+    useCallback((s: State) => s.bootId !== null && !!taskId && (!s.tasks[taskId] || s.tasks[taskId].lifecycle === "archived"), [taskId]),
+  );
   useEffect(() => {
     if (!gone) return;
     setTaskId(null);
@@ -606,6 +611,7 @@ export function App({ env: given }: { env: Env }) {
     <EnvContext.Provider value={env}>
       <LangContext.Provider value={lang}>
         <UpdateContext.Provider value={update}>
+          <DeleteScope>
           <div className="app">
             <header className="topbar">
               {/* The mark is the way Home (⌘1). */}
@@ -737,6 +743,7 @@ export function App({ env: given }: { env: Env }) {
             {!waiting && <StatusLine connection={connection} status={status} needing={needing.length} view={mode} hints={hints} mac={mac} />}
             {palette && <Palette base={baseCommands} inlineAnswers={inlineAnswers} onOpen={open} onClose={closePalette} onDispatch={onDispatchText} />}
           </div>
+          </DeleteScope>
         </UpdateContext.Provider>
       </LangContext.Provider>
     </EnvContext.Provider>

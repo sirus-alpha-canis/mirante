@@ -52,6 +52,8 @@ pub enum HubError {
     Driver(DriverError),
     NotFound(String),
     Conflict(String),
+    /// Archiving refused because worktrees hold uncommitted work (nothing was archived).
+    Uncommitted(String),
     /// Refused because a dialog waits for the user.
     NeedsYou(String),
     Invalid(String),
@@ -74,6 +76,7 @@ impl fmt::Display for HubError {
             HubError::Driver(e) => write!(f, "{e}"),
             HubError::NotFound(m)
             | HubError::Conflict(m)
+            | HubError::Uncommitted(m)
             | HubError::NeedsYou(m)
             | HubError::Invalid(m)
             | HubError::Forbidden(m) => write!(f, "{m}"),
@@ -111,8 +114,6 @@ impl From<HubError> for RpcError {
                 | CoreError::StaleStatus { .. }
                 | CoreError::SessionEnded(_)
                 | CoreError::Git { .. }
-                | CoreError::DirtyWorktree { .. }
-                | CoreError::DirtyWorkspace { .. }
                 | CoreError::OutsideRoot { .. },
             )
             | HubError::Core(CoreError::Limit(_))
@@ -120,6 +121,8 @@ impl From<HubError> for RpcError {
             | HubError::Driver(DriverError::NoDialog(_) | DriverError::NotNow(_) | DriverError::NativeGone(_)) => {
                 code::CONFLICT
             }
+            HubError::Core(CoreError::DirtyWorktree { .. } | CoreError::DirtyWorkspace { .. })
+            | HubError::Uncommitted(_) => code::UNCOMMITTED,
             HubError::Driver(DriverError::Unsupported(_)) => code::UNSUPPORTED,
             HubError::Driver(DriverError::Failed(_)) | HubError::Core(CoreError::ClaudeNotFound(_)) => code::DRIVER,
             HubError::NeedsYou(_) => code::NEEDS_YOU,
@@ -1015,13 +1018,20 @@ impl Hub {
     /// Removes `task`'s checkouts: its worktree, or every worktree of a workspace task and
     /// its folder (refused before anything goes when any of them holds uncommitted work).
     /// Branches are kept.
-    pub(crate) fn remove_checkouts(&self, task: &Task) -> std::result::Result<(), CoreError> {
+    /// `discard`: their uncommitted work goes with them instead (the person confirmed it).
+    pub(crate) fn remove_checkouts(&self, task: &Task, discard: bool) -> std::result::Result<(), CoreError> {
+        let (repo, wt) = (Path::new(&task.repo_path), Path::new(&task.worktree_path));
         match &task.workspace_path {
             Some(ws) => {
                 let repos = self.lock().store.task_repos(&task.id)?;
-                workspace::remove(&self.worktrees, Path::new(ws), &repos)
+                if discard {
+                    workspace::remove_discarding(&self.worktrees, Path::new(ws), &repos)
+                } else {
+                    workspace::remove(&self.worktrees, Path::new(ws), &repos)
+                }
             }
-            None => self.worktrees.remove(Path::new(&task.repo_path), Path::new(&task.worktree_path)),
+            None if discard => self.worktrees.remove_discarding(repo, wt),
+            None => self.worktrees.remove(repo, wt),
         }
     }
 
@@ -1079,9 +1089,11 @@ impl Hub {
         };
         if children.is_empty() {
             if a.stop && self.lock().live.contains_key(&task.id) {
+                // Refused for uncommitted work before anything is stopped.
+                self.check_archivable(std::slice::from_ref(&task), true, a.force)?;
                 self.stop_if_live(&task.id)?;
             }
-            return self.archive_one(&task.id);
+            return self.archive_one(&task.id, a.force);
         }
         if !a.cascade {
             let named: Vec<String> = children.iter().map(child_label).collect();
@@ -1097,19 +1109,19 @@ impl Hub {
         if parent_open {
             all.push(task.clone());
         }
-        self.check_archivable(&all, a.stop)?;
+        self.check_archivable(&all, a.stop, a.force)?;
         if a.stop {
             for t in &all {
                 self.stop_if_live(&t.id)?;
             }
         }
         for c in &children {
-            self.archive_one(&c.id).map_err(|e| {
+            self.archive_one(&c.id, a.force).map_err(|e| {
                 HubError::Conflict(format!("archiving {} failed: {e} (the tasks before it are archived)", c.branch))
             })?;
         }
         if parent_open {
-            return self.archive_one(&task.id);
+            return self.archive_one(&task.id, a.force);
         }
         let st = self.lock();
         let t = st.store.get_task(&task.id)?;
@@ -1130,8 +1142,9 @@ impl Hub {
 
     /// The checks archiving makes, run over several tasks before any is archived (a group,
     /// a parent and its children), removing nothing: none live (unless `stop` will end
-    /// them), none being archived, none holding uncommitted work (each named).
-    pub(crate) fn check_archivable(&self, tasks: &[Task], stop: bool) -> Result<()> {
+    /// them), none being archived, none holding uncommitted work (each named; not checked
+    /// with `discard`, the person's confirmed "delete anyway").
+    pub(crate) fn check_archivable(&self, tasks: &[Task], stop: bool, discard: bool) -> Result<()> {
         {
             let st = self.lock();
             if !stop {
@@ -1148,6 +1161,9 @@ impl Hub {
                 return Err(HubError::Conflict(format!("task {} is being archived", t.branch)));
             }
         }
+        if discard {
+            return Ok(());
+        }
         let mut dirty = Vec::new();
         for t in tasks {
             match self.check_checkouts(t) {
@@ -1157,7 +1173,7 @@ impl Hub {
             }
         }
         if !dirty.is_empty() {
-            return Err(HubError::Conflict(format!(
+            return Err(HubError::Uncommitted(format!(
                 "these tasks hold uncommitted work (nothing was archived; commit or discard it first): {}",
                 dirty.join(", ")
             )));
@@ -1167,13 +1183,14 @@ impl Hub {
 
     /// Removes the worktree (git refuses a dirty one) and archives the task. The branch is
     /// kept. Refused while a session is live. Its children are not looked at (the callers
-    /// do: [`Hub::archive_with`], [`Hub::group_archive`]).
+    /// do: [`Hub::archive_with`], [`Hub::group_archive`]). `discard`: a dirty worktree is
+    /// removed with its uncommitted work (the person confirmed it; `work_discarded` says so).
     ///
     /// Crash-safe: `Archiving` is persisted before the worktree is touched (no session may
     /// start meanwhile), then `Archived` after. A removal that fails puts the task back to
     /// `Active` (`archive_failed` says why); a crash in between is finished or undone by
     /// [`Hub::recover`].
-    pub(crate) fn archive_one(&self, reference: &str) -> Result<TaskView> {
+    pub(crate) fn archive_one(&self, reference: &str, discard: bool) -> Result<TaskView> {
         let task = {
             let mut st = self.lock();
             let t = st.resolve(reference)?;
@@ -1196,20 +1213,31 @@ impl Hub {
         // The person's shells in its worktree end before the worktree goes, and only once
         // it can go (an archive refused for uncommitted work leaves them running). A shell
         // opened meanwhile sees `Archiving` and ends itself (`Hub::shell_open`).
-        let removed = self.check_checkouts(&task).and_then(|()| {
+        let dirty = match self.check_checkouts(&task) {
+            Ok(()) => Ok(false),
+            Err(CoreError::DirtyWorktree { .. } | CoreError::DirtyWorkspace { .. }) if discard => Ok(true),
+            Err(e) => Err(e),
+        };
+        let removed = dirty.and_then(|dirty| {
             self.close_shells_of(&task.id);
             self.release_device_streams_of(&task.id);
-            self.remove_checkouts(&task)
+            self.remove_checkouts(&task, discard).map(|()| dirty)
         });
         let mut st = self.lock();
-        if let Err(e) = removed {
-            let undo = st.store.transition_lifecycle(&task.id, Lifecycle::Active);
-            let _ = st.event(Some(&task.id), "archive_failed", json!({ "error": e.to_string() }));
-            if let Err(u) = undo {
-                st.log_error(Some(&task.id), "archive rollback", &u);
+        let discarded = match removed {
+            Ok(d) => d,
+            Err(e) => {
+                let undo = st.store.transition_lifecycle(&task.id, Lifecycle::Active);
+                let _ = st.event(Some(&task.id), "archive_failed", json!({ "error": e.to_string() }));
+                if let Err(u) = undo {
+                    st.log_error(Some(&task.id), "archive rollback", &u);
+                }
+                st.publish();
+                return Err(e.into());
             }
-            st.publish();
-            return Err(e.into());
+        };
+        if discarded {
+            let _ = st.event(Some(&task.id), "work_discarded", json!({ "branch": task.branch }));
         }
         let t = st.store.transition_lifecycle(&task.id, Lifecycle::Archived)?;
         // What its agent proposed and nobody decided goes with it.
@@ -1760,7 +1788,7 @@ mod tests {
         std::fs::write(Path::new(&t.worktree_path).join("wip.txt"), "unsaved\n").unwrap();
         let err = k.hub.archive("dirty").unwrap_err();
         let rpc: RpcError = err.into();
-        assert_eq!(rpc.code, code::CONFLICT);
+        assert_eq!(rpc.code, code::UNCOMMITTED);
         assert!(rpc.message.contains("uncommitted changes") && rpc.message.contains("?? wip.txt"), "{}", rpc.message);
         let v = k.hub.get_task(&t.id).unwrap();
         assert_eq!(v.task.lifecycle, Lifecycle::Active);
@@ -1774,6 +1802,54 @@ mod tests {
                 false,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_forced_archive_discards_the_uncommitted_work_and_keeps_the_branch() {
+        let k = Kit::new();
+        let t = k.create(AgentKind::Claude, "dirty").task;
+        std::fs::write(Path::new(&t.worktree_path).join("wip.txt"), "unsaved\n").unwrap();
+        let v = k.hub.archive_with(ArchiveTask { task: t.id.clone(), force: true, ..Default::default() }).unwrap();
+        assert_eq!(v.task.lifecycle, Lifecycle::Archived);
+        assert!(!Path::new(&t.worktree_path).exists());
+        assert!(k.kinds(&t.id).contains(&"work_discarded".to_string()));
+        let branch = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&t.repo_path)
+            .args(["rev-parse", "--verify", "--quiet", &format!("refs/heads/{}", t.branch)])
+            .status()
+            .unwrap();
+        assert!(branch.success(), "the branch is kept");
+    }
+
+    #[test]
+    fn deleting_a_live_dirty_task_is_refused_before_its_session_stops() {
+        let k = Kit::new();
+        let t = k.create(AgentKind::Claude, "busy").task;
+        k.hub
+            .start_session(
+                mirante_ipc::types::StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() },
+                false,
+            )
+            .unwrap();
+        std::fs::write(Path::new(&t.worktree_path).join("wip.txt"), "unsaved\n").unwrap();
+        let e = k.hub.archive_with(ArchiveTask { task: t.id.clone(), stop: true, ..Default::default() }).unwrap_err();
+        assert_eq!(RpcError::from(e).code, code::UNCOMMITTED);
+        assert!(k.hub.get_task(&t.id).unwrap().live, "nothing stopped");
+        let v = k
+            .hub
+            .archive_with(ArchiveTask { task: t.id.clone(), stop: true, force: true, ..Default::default() })
+            .unwrap();
+        assert_eq!(v.task.lifecycle, Lifecycle::Archived);
+        assert!(!v.live && !Path::new(&t.worktree_path).exists());
+    }
+
+    #[test]
+    fn a_forced_archive_of_a_clean_task_discards_nothing() {
+        let k = Kit::new();
+        let t = k.create(AgentKind::Claude, "clean").task;
+        k.hub.archive_with(ArchiveTask { task: t.id.clone(), force: true, ..Default::default() }).unwrap();
+        assert!(!k.kinds(&t.id).contains(&"work_discarded".to_string()));
     }
 
     #[test]
@@ -1942,17 +2018,12 @@ mod workspace_tests {
         assert_eq!((d.repos[0].name.as_str(), d.repos[0].diff.files.len()), ("web-shop", 1));
         assert_eq!(d.repos[1].diff.untracked, ["wip.txt"]);
         assert_eq!(d.files, d.repos[0].diff.files, "the top level is the primary's");
-        assert!(d.repos[0]
-            .diff
-            .compare_url
-            .as_deref()
-            .unwrap()
-            .contains("acme/web-shop/compare/main...mirante/login"));
+        assert!(d.repos[0].diff.compare_url.as_deref().unwrap().contains("acme/web-shop/compare/main...mirante/login"));
         assert!(d.repos[1].diff.compare_url.as_deref().unwrap().contains("acme/api-gateway/compare/"));
 
         // Archive: refused while api-gateway is dirty, naming it; nothing removed.
         let e = k.hub.archive(&v.task.id).unwrap_err();
-        assert_eq!(RpcError::from(e).code, code::CONFLICT);
+        assert_eq!(RpcError::from(e).code, code::UNCOMMITTED);
         let msg = k.hub.lock().store.task_events(&v.task.id).unwrap().last().unwrap().payload["error"].to_string();
         assert!(msg.contains("api-gateway") && !msg.contains("web-shop,"), "{msg}");
         assert_eq!(k.hub.get_task(&v.task.id).unwrap().task.lifecycle, Lifecycle::Active);

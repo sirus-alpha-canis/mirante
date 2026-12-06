@@ -485,12 +485,17 @@ kbd { background: var(--panel-3); border-radius: var(--r-sm); padding: 0 4px; co
 .detail-head h1 { font-size: var(--fs-md); font-weight: 600; margin: 0; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .detail-head .actions > .error { position: absolute; top: 100%; right: 0; z-index: 4; margin-top: 4px; max-width: 60%; padding: 4px var(--s2); background: var(--panel-2); border-radius: var(--r); box-shadow: var(--shadow); }
 .actions { display: inline-flex; gap: 6px; align-items: center; }
-/* Archive's question opens under the header (the header stays one line: its height is the
-   terminal's): the children it would archive, one per line, then the buttons. */
-.detail-head .archive-confirm { position: absolute; top: 100%; right: 0; z-index: 5; margin-top: 4px; max-width: min(560px, 90%); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; padding: var(--s2); background: var(--panel-2); border-radius: var(--r); box-shadow: var(--shadow); white-space: normal; }
-.archive-confirm > .small:first-child { flex-basis: 100%; }
-.archive-children { display: flex; flex-direction: column; flex-basis: 100%; gap: 2px; padding-left: var(--s2); overflow-wrap: anywhere; }
-.archive-confirm > .error { flex-basis: 100%; }
+/* Delete task: the confirm dialog (on the command bar's overlay), and each task's × that
+   shows on hover or keyboard focus (kept in the tab order). */
+.delete-dialog p { margin: 0; overflow-wrap: anywhere; }
+.palette.delete-dialog ul.delete-children { display: flex; flex-direction: column; gap: 2px; max-height: 30vh; margin: 0; padding: 0 0 0 var(--s2); background: none; overflow: auto; }
+.palette.delete-dialog ul.delete-children li { display: block; min-height: 0; padding: 0; cursor: default; overflow-wrap: anywhere; }
+.delete-dirty pre { margin: 4px 0 0; max-height: 24vh; overflow: auto; padding: var(--s2); background: var(--panel); border-radius: var(--r); white-space: pre-wrap; overflow-wrap: anywhere; }
+.task-row > .task-delete, .row > .task-delete { opacity: 0; flex: none; }
+.task-row:hover > .task-delete, .task-row:focus-within > .task-delete, .row:hover > .task-delete, .row:focus-within > .task-delete { opacity: 1; }
+.row > .task-delete { margin-left: auto; }
+.card-head > .task-delete { margin-left: auto; color: var(--muted); }
+.card-head > .task-delete:hover { color: var(--text); }
 .tabs { display: flex; gap: 2px; margin-top: var(--s3); }
 .tabs [role="tab"] { background: none; border: none; border-radius: var(--r); height: 26px; padding: 0 10px; color: var(--muted); cursor: pointer; }
 .tabs [role="tab"]:hover { color: var(--text); }
@@ -542,7 +547,7 @@ kbd { background: var(--panel-3); border-radius: var(--r-sm); padding: 0 4px; co
 @media (prefers-reduced-motion: no-preference) {
   .card, .chip, .tile { transition: border-color var(--t) var(--ease); }
   .send, .needs-badge, .health .dot, .pill::before { transition: background-color var(--t) var(--ease), color var(--t) var(--ease); }
-  .card .done-actions .btn-primary, .rail-row > .btn-ghost[data-remove] { transition: opacity 120ms var(--ease); }
+  .card .done-actions .btn-primary, .rail-row > .btn-ghost[data-remove], .task-delete { transition: opacity 120ms var(--ease); }
   .disclosure-chev { transition: transform var(--t) var(--ease); }
   .disclosure-body:not([hidden]) { animation: disclosure-in 140ms var(--ease); }
 }

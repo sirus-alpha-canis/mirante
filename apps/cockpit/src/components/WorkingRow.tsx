@@ -7,6 +7,7 @@ import { useNow } from "../lib/useNow";
 import { columnOf } from "../store/select";
 import type { FeedItem } from "../store/state";
 import { AutoModeBadge, StatusPill } from "./Badges";
+import { DeleteTaskButton } from "./DeleteTask";
 import { useT } from "../lib/i18n";
 
 /** The newest line that says what the agent does (not a turn marker). */
@@ -44,6 +45,7 @@ export const WorkingRow = memo(function WorkingRow({ t, onOpen }: { t: TaskView;
       </span>
       <AutoModeBadge t={t} />
       <StatusPill column={col} />
+      <DeleteTaskButton taskId={t.id} title={t.title} className="row-delete" />
     </article>
   );
 });

@@ -35,6 +35,9 @@ pub mod code {
     /// that the dialog on screen is this card's is missing). Nothing was typed; the user
     /// answers it in the agent's terminal (`mirante attach <task>`).
     pub const ANSWER_IN_TERMINAL: i64 = 8;
+    /// Archiving refused because a worktree holds uncommitted work (nothing was removed).
+    /// The person may archive again with `force`, which discards that work.
+    pub const UNCOMMITTED: i64 = 9;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

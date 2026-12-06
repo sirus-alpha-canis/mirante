@@ -8,6 +8,7 @@ import { columnOf, pendingPerms, turnsEnded } from "../store/select";
 import { feedText, type FeedItem } from "../store/state";
 import { useT } from "../lib/i18n";
 import { AutoModeBadge, StatusPill } from "./Badges";
+import { DeleteTaskButton } from "./DeleteTask";
 import { DoneCard } from "./DoneCard";
 import { LastAnswer } from "./LastAnswer";
 import { PermissionCard } from "./PermissionCard";
@@ -100,6 +101,7 @@ export const AgentCard = memo(function AgentCard({
           {t.title}
         </button>
         <StatusPill column={col} />
+        <DeleteTaskButton taskId={t.id} title={t.title} className="card-delete" />
       </header>
       {t.group && (
         <p className="card-crumb small muted">

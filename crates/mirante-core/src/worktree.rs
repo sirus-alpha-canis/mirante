@@ -407,7 +407,7 @@ impl WorktreeManager {
     pub fn discard(&self, repo: &Path, wt: &Worktree) -> Result<()> {
         let lock = self.repo_lock(repo)?;
         let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.remove_locked(repo, &wt.path)?;
+        self.remove_locked(repo, &wt.path, false)?;
         if let (true, Some(branch)) = (wt.created_branch, &wt.branch) {
             let r#ref = format!("refs/heads/{branch}");
             let now = git(repo, &["rev-parse", "--verify", "--quiet", "--end-of-options", &r#ref]);
@@ -430,11 +430,21 @@ impl WorktreeManager {
     pub fn remove(&self, repo: &Path, path: &Path) -> Result<()> {
         let lock = self.repo_lock(repo)?;
         let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
-        self.remove_locked(repo, path)
+        self.remove_locked(repo, path, false)
     }
 
-    /// [`WorktreeManager::remove`] with the repo lock already held.
-    fn remove_locked(&self, repo: &Path, given: &Path) -> Result<()> {
+    /// [`WorktreeManager::remove`] that discards the worktree's uncommitted work instead of
+    /// refusing it: only after the person confirmed it (a task deleted anyway). The same
+    /// path checks (inside the root, no symlinked level); the branch and its commits stay.
+    pub fn remove_discarding(&self, repo: &Path, path: &Path) -> Result<()> {
+        let lock = self.repo_lock(repo)?;
+        let _held = lock.lock().unwrap_or_else(|p| p.into_inner());
+        self.remove_locked(repo, path, true)
+    }
+
+    /// [`WorktreeManager::remove`] with the repo lock already held; `discard` forces a dirty
+    /// worktree out.
+    fn remove_locked(&self, repo: &Path, given: &Path, discard: bool) -> Result<()> {
         let root = resolve(&self.root)?;
         let path = resolve(given)?;
         if path == root || !path.starts_with(&root) {
@@ -444,6 +454,7 @@ impl WorktreeManager {
             let force = match dirt(&path)? {
                 Dirt::Clean => false,
                 Dirt::ToolDirsOnly => true,
+                Dirt::Changes(_) if discard => true,
                 Dirt::Changes(all) => {
                     let more = all.len().saturating_sub(DIRTY_LISTED);
                     let changes = all.into_iter().take(DIRTY_LISTED).collect();
@@ -686,6 +697,22 @@ pub(crate) mod tests {
         let CoreError::DirtyWorktree { changes, more, .. } = &err else { panic!("{err:?}") };
         assert_eq!((changes.len(), *more), (10, 3));
         assert!(err.to_string().contains("and 3 more"), "{err}");
+    }
+
+    #[test]
+    fn remove_discarding_drops_uncommitted_work_and_keeps_the_branch() {
+        let dir = TempDir::new("wt-discard");
+        let repo = repo(&dir);
+        let mgr = WorktreeManager::new(&dir.path().join("wt"));
+        let w = mgr.create(&repo, "wip", None).unwrap();
+        std::fs::write(w.path.join("notes.txt"), "mine\n").unwrap();
+        std::fs::write(w.path.join("README.md"), "edited\n").unwrap();
+        assert!(matches!(mgr.remove(&repo, &w.path), Err(CoreError::DirtyWorktree { .. })));
+        mgr.remove_discarding(&repo, &w.path).unwrap();
+        assert!(!w.path.exists());
+        assert!(git(&repo, &["rev-parse", "--verify", "--quiet", "refs/heads/wip"]).is_ok(), "the branch stays");
+        // Still never outside the root.
+        assert!(matches!(mgr.remove_discarding(&repo, &repo), Err(CoreError::OutsideRoot { .. })));
     }
 
     #[test]
