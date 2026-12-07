@@ -193,6 +193,9 @@ fn answer(shared: &Arc<Mutex<Shared>>, m: &str, p: &Value) -> Result<Value, RpcE
             let demo = ["README.md", "src/lib.rs", "src/login.rs", "src/session.rs", "docs/design.md", "Cargo.toml"];
             Ok(json!(demo.iter().filter(|f| f.to_lowercase().contains(&q)).collect::<Vec<_>>()))
         }
+        // A checkout with work in progress: the cockpit suggests working in place.
+        method::REPO_STATE => Ok(json!({"branch": "feature/checkout", "default_branch": "main", "detached": false,
+            "changed": 380, "untracked": 12})),
         method::TASK_FILES => {
             let q = p["query"].as_str().unwrap_or("").to_lowercase();
             let demo = ["README.md", "src/lib.rs", "src/login.rs", "docs/design.md", ".env"];

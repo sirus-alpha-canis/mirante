@@ -120,7 +120,8 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - the `--base` default becomes the current branch name.
   - Test: `new_here_parses_and_conflicts`.
   - *As built:* `Cmd::New.here`. `--here` is refused with `--branch`, `--base`, `--repos`, `--all`, `--group` and `--trust` ("never auto-approved"); it sends `place: in_place`, no branch, no base, and starts the session with trust never answered for the person. `mirante ls` adds "(in place · <folder>)" to the title, and "· checkout moved to another branch" when `checkout_moved` (`render::in_place_cell`; test `an_in_place_row_says_so_and_names_a_moved_checkout`). Without `--base` (and without `--repos`), a new worktree's base is the checkout's current branch by name (`worktree::current_branch`); a detached checkout leaves it to the daemon.
-- [ ] A10 bridge: `repo.state` and `place` reach the cockpit. Refuse `in_place` from remote devices, if a remote path exists. Pin it in `security.test.ts`.
+- [x] A10 bridge: `repo.state` and `place` reach the cockpit. Refuse `in_place` from remote devices, if a remote path exists. Pin it in `security.test.ts`.
+  - *As built:* `method::REPO_STATE` joins `ALLOWED` (after `REPO_FILES`), pinned in `the_allowlist_is_exactly_these_methods`, in `apps/cockpit/src/security.test.ts` and as `M.repoState` in `lib/protocol.ts`. `place` (on `task.create`) and `scope` (on `task.diff`) need no bridge change: params go through as sent (test `placement_calls_reach_the_daemon_as_sent`). **No remote-device path exists:** the bridge only talks to the local daemon's Unix socket from the Tauri app (`device.rs` is the iOS Simulator pane, loopback only), so there is nothing to refuse; recorded in the `ALLOWED` comment. The fake daemon answers `repo.state` with a work-in-progress checkout (`feature/checkout`, 380 changed, 12 untracked) for Batch B.
 
 ### Batch B: cockpit
 - [ ] B1 `lib/protocol.ts`: `repoState`, `place`, `scope`; `security.test.ts`.

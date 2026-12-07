@@ -322,6 +322,7 @@ describe("Tauri security baseline", () => {
       "SKILL_REVIEW",
       "SKILL_ACTION",
       "REPO_FILES",
+      "REPO_STATE",
       "TASK_FILES",
       "TASK_FILE",
       "TASK_SUBAGENTS",

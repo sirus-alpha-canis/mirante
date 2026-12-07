@@ -72,6 +72,12 @@ pub const ALLOWED: &[&str] = &[
     method::SKILL_ACTION,
     // "+ context" in the dispatch form: a repo's file paths matching a query (never contents).
     method::REPO_FILES,
+    // "Where" in the dispatch form: a checkout's branch, its default branch, how many files
+    // changed and which in-place task holds it (counts only, never a path or content). A
+    // task in place is made with `task.create { place: "in_place" }`; there is no remote
+    // device path into the bridge (the cockpit talks to the local daemon only), so nothing
+    // else can ask for one.
+    method::REPO_STATE,
     // The side pane and quick-open: a task's worktree paths matching a query, and one file
     // of it (the daemon resolves the path inside the task's worktrees by descriptor walk:
     // no symlinks, no `.git`, capped; secrets hidden until revealed).
@@ -213,6 +219,28 @@ mod tests {
         assert!(matches!(e, BridgeError::Rpc { code: c, .. } if c == code::NOT_FOUND), "{e:?}");
     }
 
+    /// Task placement (docs/plans/2026-12-07-task-placement.md): `repo.state`, a task's
+    /// `place` and a diff's `scope` reach the daemon exactly as the cockpit sent them.
+    #[test]
+    fn placement_calls_reach_the_daemon_as_sent() {
+        let d = TestDir::new();
+        let fake = FakeDaemon::start(&d.path().join("d.sock"));
+        let state = call(&fake.socket, method::REPO_STATE, json!({"repo": "/r/app"})).unwrap();
+        assert_eq!(state["branch"], "feature/checkout");
+        let create = json!({"repo": "/r/app", "agent": "claude", "branch": "", "goal": "go on", "place": "in_place"});
+        call(&fake.socket, method::TASK_CREATE, create.clone()).unwrap();
+        let diff = json!({"task": "t1", "scope": "since_start"});
+        call(&fake.socket, method::TASK_DIFF, diff.clone()).unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![
+                (method::REPO_STATE.to_string(), json!({"repo": "/r/app"})),
+                (method::TASK_CREATE.to_string(), create),
+                (method::TASK_DIFF.to_string(), diff),
+            ]
+        );
+    }
+
     /// The cockpit's whole reach into the daemon, pinned: widening it must be a deliberate
     /// edit of this list (and of `apps/cockpit/src/security.test.ts`).
     #[test]
@@ -267,6 +295,7 @@ mod tests {
             "skill.review",
             "skill.action",
             "repo.files",
+            "repo.state",
             "task.files",
             "task.file",
             "task.subagents",

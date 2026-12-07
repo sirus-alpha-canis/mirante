@@ -756,6 +756,7 @@ export const M = {
   daemonStatus: "daemon.status",
   daemonSettings: "daemon.settings",
   repoFiles: "repo.files",
+  repoState: "repo.state",
   taskFiles: "task.files",
   taskFile: "task.file",
   taskSubagents: "task.subagents",
