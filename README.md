@@ -191,7 +191,9 @@ More detail, including the fake daemon for UI work without agents:
   repository and names the branch for you; `@claude shop fix the login` picks a project by
   name; `@claude shop/feat/login fix the login` also names the branch; `@claude acme fix
   …` targets a folder of projects (see [Work across several repos](#work-across-several-repos)).
-  You never have to type a branch. ⌘↵ dispatches.
+  You never have to type a branch. ⌘↵ dispatches. **Where** under the field picks a new
+  worktree from a base branch or your checkout in place (see
+  [Where a task runs](#where-a-task-runs)).
 - **Home** is an inbox across all projects: what needs you first, then what is ready to
   review, then what is working. The Mirante logo at the top left (or **⌘1**) brings you
   back to it. **⌘J** jumps to the next task that needs you.
@@ -248,6 +250,7 @@ characters) or the branch name. Without `--branch`, `new` names the branch
 ```bash
 mirante new . --agent claude --branch feat/login "add a login page"
 mirante new ~/src/acme --repos web-shop,api-gateway --agent claude "change both"   # or --all
+mirante new . --here --agent claude "keep going"   # in place: this checkout, as it is
 mirante ls                      # tasks, status, what needs you
 mirante watch                   # live board; rings the bell when a task needs you
 mirante attach feat/login       # live terminal (Claude) or event stream (Codex); Ctrl-] detaches
@@ -414,6 +417,41 @@ sessions it ended on their native conversations, one at a time while memory allo
 and hibernated tasks are never resumed this way. To turn it off, use the cockpit's setting
 or `MIRANTE_AUTO_RESUME=off`.
 
+## Where a task runs
+
+A task runs in one of two places. The **Where** chip under Home's goal picks it (for one
+repository; a folder of repositories and a fan-out always get new worktrees).
+
+- **New worktree from [base].** The default for a clean checkout on its default branch.
+  Mirante makes a worktree under `~/.mirante/worktrees/` on a new branch from the base you
+  pick: the checkout's current branch (by name) or its default branch. Your checkout is
+  untouched; the base is kept with the task, and **Diff** compares against it.
+- **Work in place.** The agent runs in your checkout itself, on its current branch, with
+  its uncommitted changes. The chip suggests it when the checkout looks like work in
+  progress, and says why ("on feature/checkout with 392 uncommitted files"). It is not
+  offered on a detached HEAD, or while another task works in that checkout (it names that
+  task).
+  - Creating the task writes nothing to git. Deleting it never touches the folder, the
+    branch or the changes: only the task and its session go (there is no "Delete anyway").
+  - **Diff** shows **Uncommitted** (the working tree against HEAD, untracked files
+    included) or **Since task start**: Mirante snapshots the working tree when the task's
+    session first starts, so what was already there stays out.
+  - One task per checkout at a time. Your own edits there are not prevented; "Since task
+    start" helps tell them apart.
+  - If the checkout moves to another branch under the agent (you switch it in a terminal),
+    the task shows an amber **Checkout moved** note and its feed says where it went. A
+    manual start only warns; auto-resume is skipped ("the checkout moved to another
+    branch") until it is back.
+  - No auto-approval: Claude starts in manual mode (with a deny rule for the checkout's
+    `.mirante/` memory), Codex keeps its usual sandbox and asks for anything beyond it. It
+    is the same as starting `claude` or `codex` there by hand.
+
+CLI: `mirante new <repo> --here "<goal>"` works in place. It refuses `--branch`, `--base`,
+`--repos`, `--all`, `--group` and `--trust`. `mirante ls` shows `(in place · <folder>)`
+after the title, and "checkout moved to another branch" when it did. Without `--base`, a
+new worktree starts from the checkout's current branch. Design:
+[`docs/plans/2026-12-07-task-placement.md`](docs/plans/2026-12-07-task-placement.md).
+
 ## Work across several repos
 
 Add a folder that holds several repositories (Projects → **Choose…** on the folder: it
@@ -547,6 +585,10 @@ Plans: [`docs/plans/`](docs/plans/). Spike findings: [`docs/spikes/`](docs/spike
   wrapped and labeled as untrusted data, and they cannot close their own wrapper.
 - **Best-effort redaction.** Credential patterns are masked in step summaries and in
   agent-written proposals. This lowers what leaks; it is no guarantee.
+- **In place is opt-in and never auto-approved.** A task that works in place writes to your
+  real checkout, like running the agent there by hand. `--trust` is refused, Claude starts
+  in manual mode, and Codex asks for anything beyond its sandbox. One such task per checkout
+  (a lock in the daemon's store); the path is resolved and checked again on every access.
 
 **Honest limits (same uid).** Agents run as your user. A prompt-injected agent with shell
 access can read anything you can, including the skills signing key, and it can reach the

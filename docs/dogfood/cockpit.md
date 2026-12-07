@@ -72,6 +72,38 @@ no window of its own). Keep `mirante watch` open in a terminal the first day to 
 - [ ] With two tasks waiting on you, **⌘J** opens the next one (Claude's on its Terminal tab)
       and says where you are ("1 of 2"); Esc goes back to Home with the keyboard on that card.
 
+### Where a task runs (in place)
+
+On a throwaway clone first. Have it on a feature branch with a few uncommitted and
+untracked files, and note `git status` before you start.
+
+- [ ] Write a goal with that repo selected: **Where** shows under the field with **Work in
+      place** pressed and "Suggested: on <branch> with N uncommitted files" (N = changed +
+      untracked, as `git status --short | wc -l`).
+- [ ] Dispatch in place: the card appears; Detail's header says "in place · ~/…" (the full
+      path on hover); Home's card and the task list say "in place". `git worktree list` shows
+      no new worktree, and the agent's cwd is the checkout.
+- [ ] Claude starts in manual mode; its first edit asks you. Codex shows its usual sandbox.
+- [ ] Diff: **Uncommitted** matches `git diff HEAD` plus the untracked files; **Since task
+      start** shows only what the agent changed (your earlier files stay out).
+- [ ] Write a goal again for the same repo: **Work in place** is disabled and names the task
+      that holds the checkout; dispatching makes a new worktree.
+- [ ] **New worktree** with the base dropdown: it lists the current branch (default) and the
+      default branch; pick `main`, dispatch, and the new branch starts from `main`
+      (`git log` in the worktree).
+- [ ] `git switch main` in your own terminal in the checkout while the task is idle: after
+      the next turn end (or a start), Detail shows the amber **Checkout moved** note naming
+      both branches, and the feed says so. `mirante ls` says "checkout moved to another
+      branch". Switch back: the note goes.
+- [ ] With the checkout moved, `mirante daemon restart`: the task is not auto-resumed and its
+      feed says "the checkout moved to another branch".
+- [ ] Delete the in-place task: the dialog says the folder, branch and changes stay, with no
+      **Delete anyway**. Afterwards `git status` and the branch are as the agent left them.
+- [ ] Your own terminal in the checkout runs `mirante ls` (and other person commands) as a
+      person, not an agent.
+- [ ] `mirante new . --here "<goal>"` from the CLI does the same; `--here --branch x` and
+      `--here --trust` are refused.
+
 ## C. Permissions
 
 - [ ] Claude asks for a command with the daemon's inline answers off (default): the card shows

@@ -6,6 +6,40 @@ crate and the app share one version. How a release is cut: [RELEASING.md](RELEAS
 
 ## [Unreleased]
 
+### Added
+
+- **Where a task runs: a new worktree from a base, or work in place.** Home's composer has
+  a **Where** chip under the goal for a single-repo target: **New worktree from [base ▾]**
+  (the checkout's current branch by name, or its default branch) or **Work in place** (the
+  agent runs in your checkout itself, on its branch with its uncommitted changes). It
+  suggests in place when the checkout looks like work in progress and says why; it is not
+  offered for a folder or fan-out, a detached HEAD, or a checkout another task holds (named).
+  CLI: `mirante new <repo> --here` (refuses `--branch`, `--base`, `--repos`, `--all`,
+  `--group`, `--trust`); `mirante ls` says "(in place · <folder>)". New daemon method
+  `repo.state` (person-only).
+- **In-place tasks in Detail.** An "in place · ~/…" badge (and a marker on Home's cards and
+  rows); **Diff** toggles **Uncommitted** / **Since task start** (a working-tree snapshot
+  taken when the session first starts); deleting says the folder, branch and changes stay,
+  and never offers "Delete anyway".
+- **Checkout moved.** When an in-place checkout switches branch under the agent, a
+  `checkout_moved` event, an amber note in Detail and a feed line say where it went;
+  auto-resume is skipped until it is back.
+
+### Changed
+
+- A new worktree's base is stored with the task (`base_ref`), and **Diff** compares
+  against it even after the main checkout switches branch. Without `--base`, the CLI starts
+  a new worktree from the checkout's current branch by name.
+
+### Security
+
+- Working in place writes to your real checkout, like running the agent there by hand.
+  Nothing auto-approves (`--trust` refused, Claude in manual mode with a deny rule for the
+  checkout's `.mirante/`, Codex in its sandbox). One in-place task per checkout (a store
+  lock); paths are realpathed and re-checked on each access; recovery and the orphan sweep
+  never touch the checkout or the person's own processes there. See SECURITY.md for the
+  residual identity risk.
+
 ## [0.4.0] — 2026-12-03
 
 ### Added

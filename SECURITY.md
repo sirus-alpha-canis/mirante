@@ -36,6 +36,24 @@ defends, and what it cannot:
   ed25519 key (`ssh-keygen -Y`), and checked again before every injection.
 - **Redaction is best effort.** Credential patterns are masked in step summaries and
   agent-written proposals. It lowers what leaks; it guarantees nothing.
+- **Working in place is the person's choice.** A task can run in the person's own checkout
+  instead of a Mirante worktree. The agent then writes to the real checkout, which is no
+  worse than starting `claude` or `codex` there by hand, and nothing auto-approves: trust is
+  refused for such a task, Claude starts in manual mode (and may not write the checkout's
+  `.mirante/` memory), Codex keeps its sandbox and asks for anything beyond it.
+  - One in-place task per checkout: a unique index in the daemon's SQLite store holds the
+    lock across restarts, and a second task is refused, naming the first.
+  - The path is realpathed and must be the git top level, outside `~/.mirante`, the
+    worktrees root, `$HOME` and `/`; it is checked again at every access.
+  - Deleting or recovering such a task never removes the folder, the branch or the changes.
+  - A branch switch under the agent is flagged, and auto-resume stops until it is back.
+  - The person's concurrent edits are not prevented; the "since task start" diff tells them
+    apart.
+  - **Residual risk:** an in-place agent is recognised by its process tree, tty and
+    environment markers. There is no cwd fallback for a person's checkout (so the person's
+    own terminal there stays a person), so an agent that scrubs its environment and escapes
+    its process tree and tty would be seen as a person. Identity checks are defence in
+    depth, not a sandbox (see below).
 
 **Same-uid limits.** Agents run as you. A prompt-injected agent with shell access can read
 anything you can, including `~/.mirante` and the skills signing key, and it can open the
