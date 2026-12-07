@@ -3,11 +3,14 @@
 //! into Mirante's worktree root is almost certainly left over from a session (a dev server, a
 //! watcher). They are only REPORTED (`mirante doctor`); killing one is the user's explicit
 //! choice, and even then only that process tree, re-verified by start time. Nothing is ever
-//! matched or killed by process name.
+//! matched or killed by process name. An in-place task's agent runs in the person's own
+//! checkout: its leftovers are found by their agent env marker only (never by a cwd there).
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::driver::proctree::{alive, kill_tree, proc_of, KillReport, Proc, Signaler};
+use mirante_core::claude_launch::AGENT_ENV;
+
+use crate::driver::proctree::{alive, environ, kill_tree, proc_of, KillReport, Proc, Signaler};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Orphan {
@@ -129,8 +132,11 @@ pub fn process_cwd(pid: i32) -> Option<PathBuf> {
 }
 
 /// Processes re-parented to init (ppid 1), owned by us, whose cwd or command line points
-/// into `worktree_root`.
-pub fn find_orphans(worktree_root: &Path) -> Vec<Orphan> {
+/// into `worktree_root`, or whose agent env marker ([`AGENT_ENV`]) names one of
+/// `in_place` (the ids of in-place tasks: their agents run in the person's own checkout,
+/// outside the root, so a cwd there never counts, and the person's own dev server there is
+/// never reported).
+pub fn find_orphans(worktree_root: &Path, in_place: &[String]) -> Vec<Orphan> {
     let roots = spellings(worktree_root);
     let me = sys::my_uid();
     let mut out = Vec::new();
@@ -143,13 +149,20 @@ pub fn find_orphans(worktree_root: &Path) -> Vec<Orphan> {
         let argv = sys::argv(pid).unwrap_or_default();
         let by_cwd = cwd.as_ref().is_some_and(|c| roots.iter().any(|r| c.starts_with(r)));
         let by_argv = roots.iter().any(|r| argv.contains(&*r.to_string_lossy()));
-        if by_cwd || by_argv {
+        let by_marker = || !in_place.is_empty() && agent_marker(pid).is_some_and(|t| in_place.contains(&t));
+        if by_cwd || by_argv || by_marker() {
             if let Some(proc) = proc_of(pid) {
                 out.push(Orphan { proc, ppid, cwd, argv });
             }
         }
     }
     out
+}
+
+/// The task id in `pid`'s agent env marker (`None`: none, or its environment is hidden).
+fn agent_marker(pid: i32) -> Option<String> {
+    let prefix = format!("{AGENT_ENV}=");
+    environ(pid)?.iter().find_map(|kv| kv.strip_prefix(&prefix).map(str::to_string))
 }
 
 /// Ends `o` and its descendants (SIGTERM, then SIGKILL after 2 s). Re-checks first that the
@@ -227,7 +240,7 @@ mod tests {
             detached(&format!("cd / && exec sh -c 'sleep 30; :' '{}'", root.join("app/x").display()), d.path(), "b");
         let outside = detached("cd / && exec sleep 31", d.path(), "c");
         let _cleanup = Cleanup(vec![in_cwd, in_argv, outside]);
-        let found = find_orphans(&root);
+        let found = find_orphans(&root, &[]);
         let pids: Vec<i32> = found.iter().map(|o| o.proc.pid).collect();
         assert!(pids.contains(&in_cwd.pid), "{found:?}");
         assert!(pids.contains(&in_argv.pid), "{found:?}");
@@ -239,6 +252,85 @@ mod tests {
         assert!(by_argv.argv.contains("app/x"), "{by_argv:?}");
     }
 
+    /// Helper process for the in-place orphan tests: this test binary (not a platform
+    /// binary, so its environment is readable on macOS), alive while its leash file exists
+    /// (at most two minutes). Unlike the proctree sleeper it outlives its parent.
+    #[test]
+    #[ignore = "helper process for the orphan tests"]
+    fn leashed_child() {
+        if let Some(leash) = std::env::var_os("MIRANTE_ORPHAN_LEASH") {
+            let deadline = Instant::now() + Duration::from_secs(120);
+            while Path::new(&leash).exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    /// An orphan in `cwd` (the test binary, leashed), with `marker` as its agent env
+    /// marker or none at all; returned once its own environment shows.
+    fn leashed_orphan(cwd: &Path, marker: Option<&str>, d: &Path, name: &str) -> Proc {
+        use mirante_core::claude_launch::{AGENT_ENV, TASK_ENV};
+        let leash = d.join(format!("{name}.leash"));
+        std::fs::write(&leash, "").unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let set = marker.map(|m| format!("{AGENT_ENV}={m} ")).unwrap_or_default();
+        let inner = format!(
+            "cd '{}' && exec env -u {AGENT_ENV} -u {TASK_ENV} {set}MIRANTE_ORPHAN_LEASH='{}' '{}' --exact \
+             memguard::orphans::tests::leashed_child --ignored --test-threads=1 -q",
+            cwd.display(),
+            leash.display(),
+            exe.display()
+        );
+        let p = detached(&inner, d, name);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let shows = |p: Proc| {
+            crate::driver::proctree::environ(p.pid)
+                .is_some_and(|e| e.iter().any(|v| v.starts_with("MIRANTE_ORPHAN_LEASH=")))
+        };
+        while !shows(p) {
+            assert!(Instant::now() < deadline, "{name} never showed its environment");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        proc_of(p.pid).unwrap()
+    }
+
+    /// The person's own process in an in-place checkout (outside the worktree root, no
+    /// agent marker) is never an orphan of Mirante's, even when the person's terminal that
+    /// started it is gone.
+    #[test]
+    fn person_process_in_checkout_is_not_an_orphan() {
+        let d = TestDir::new();
+        let root = d.path().join("worktrees");
+        let checkout = d.path().join("web-shop");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&checkout).unwrap();
+        let dev_server = leashed_orphan(&checkout, None, d.path(), "person");
+        let _cleanup = Cleanup(vec![dev_server]);
+        let found = find_orphans(&root, &["t-here".to_string()]);
+        assert!(!found.iter().any(|o| o.proc.pid == dev_server.pid), "{found:?}");
+    }
+
+    /// An in-place agent's leftover runs in the person's checkout, outside the root: it is
+    /// found by its env marker, when the marker names an in-place task (only).
+    #[test]
+    fn in_place_agent_orphan_found_by_marker() {
+        let d = TestDir::new();
+        let root = d.path().join("worktrees");
+        let checkout = d.path().join("web-shop");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&checkout).unwrap();
+        let mine = leashed_orphan(&checkout, Some("t-here"), d.path(), "agent");
+        let other = leashed_orphan(&checkout, Some("t-elsewhere"), d.path(), "other");
+        let _cleanup = Cleanup(vec![mine, other]);
+        let found = find_orphans(&root, &["t-here".to_string()]);
+        let o = found.iter().find(|o| o.proc.pid == mine.pid).expect("found by its marker");
+        assert_eq!(o.ppid, 1);
+        assert!(o.cwd.as_ref().unwrap().ends_with("web-shop"), "{o:?}");
+        assert!(!found.iter().any(|o| o.proc.pid == other.pid), "a marker of no in-place task: {found:?}");
+        // No in-place task: the marker alone finds nothing.
+        assert!(!find_orphans(&root, &[]).iter().any(|o| o.proc.pid == mine.pid));
+    }
+
     #[test]
     fn killing_an_orphan_signals_only_that_process_and_never_a_stale_one() {
         let d = TestDir::new();
@@ -246,7 +338,7 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         let p = detached(&format!("cd '{}' && exec sleep 30", root.display()), d.path(), "a");
         let _cleanup = Cleanup(vec![p]);
-        let o = find_orphans(&root).into_iter().find(|o| o.proc == p).expect("found");
+        let o = find_orphans(&root, &[]).into_iter().find(|o| o.proc == p).expect("found");
         // A stale entry (same pid, another start time) is never signaled.
         let stale = Orphan { proc: Proc { pid: p.pid, start: p.start.wrapping_sub(1) }, ..o.clone() };
         let rec = Recorder(Mutex::new(Vec::new()));

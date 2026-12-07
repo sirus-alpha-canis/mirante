@@ -305,10 +305,16 @@ impl Hub {
         self.start_session(StartSession { task: task_id, prompt: None, attachments: Vec::new() }, true)
     }
 
+    /// Every in-place task, archived ones too (a leftover of one is still an orphan).
+    fn in_place_task_ids(&self) -> Result<Vec<String>> {
+        let tasks = self.lock().store.list_tasks(true)?;
+        Ok(tasks.into_iter().filter(|t| t.placement == mirante_core::model::Placement::InPlace).map(|t| t.id).collect())
+    }
+
     /// Orphan processes (parent gone, inside Mirante's worktrees), orphan checkouts, and
     /// memory. Nothing is killed or deleted here.
     pub fn doctor(&self) -> Result<DoctorReport> {
-        let processes = memguard::find_orphans(&self.paths.worktrees());
+        let processes = memguard::find_orphans(&self.paths.worktrees(), &self.in_place_task_ids()?);
         let checkouts = self.worktrees.checkouts();
         let st = self.lock();
         Ok(DoctorReport {
@@ -322,7 +328,7 @@ impl Hub {
     /// Kills one orphan the user picked: it must still be an orphan of Mirante's worktrees
     /// with the same pid AND start time (never a reused pid, never by name).
     pub fn kill_orphan(&self, k: KillOrphan) -> Result<OrphanView> {
-        let found = memguard::find_orphans(&self.paths.worktrees())
+        let found = memguard::find_orphans(&self.paths.worktrees(), &self.in_place_task_ids()?)
             .into_iter()
             .find(|o| o.proc.pid == k.pid && o.proc.start == k.start)
             .ok_or_else(|| {

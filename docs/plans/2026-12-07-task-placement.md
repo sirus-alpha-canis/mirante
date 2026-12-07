@@ -104,10 +104,11 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - `branch_switch_emits_checkout_moved`
   - `auto_resume_refused_when_checkout_moved`
   - *As built:* every launch (start, resume, auto-resume) runs `Hub::prepare_in_place` first: `task_dir` must pass (else a `Conflict`, the agent never starts in a bad folder), the checkout is snapshotted **only when the task has no snapshot yet** (so "since task start" stays the task's start across sessions and resumes), then `Hub::check_checkout_branch`. That check also runs after a `Stop` hook and after a driver `Status { to: Idle }` (a Codex turn end); git runs outside the hub lock. A `checkout_moved` event `{from, to, moved}` is written only when the state changes (`to` null when detached; `moved: false` when back on the task's branch); `TaskView.checkout_moved` = the newest one's `moved`. `resume_refusal` refuses an in-place task whose checkout moved (`CHECKOUT_MOVED_REFUSAL`, "the checkout moved to another branch", a `session.auto_resume_skipped`); a manual start only warns (the flag). Extra test: `a_codex_turn_end_in_place_checks_the_branch`.
-- [ ] A7 `recover.rs`, `memguard/orphans.rs`. Tests:
+- [x] A7 `recover.rs`, `memguard/orphans.rs`. Tests:
   - `recovery_never_removes_in_place_checkout`
   - `person_process_in_checkout_is_not_an_orphan`
   - `in_place_agent_orphan_found_by_marker`
+  - *As built:* an `Archiving` in-place task found at recovery is only marked `Archived` and its session dir removed (before, `git worktree remove` on a main checkout failed and the task went back to `Active`). `find_orphans(root, in_place_ids)`: still ppid 1 + same uid + cwd/argv under the root, plus a process whose `MIRANTE_TASK` (`AGENT_ENV`) names an in-place task; a cwd in the checkout never counts on its own. `doctor` and `kill_orphan` pass every in-place task id, archived ones included. The tests use a leashed copy of the test binary (its environment is readable on macOS, and unlike the proctree sleeper it outlives its parent).
 - [ ] A8 `hub/dna.rs` and `claude_launch.rs`. Tests:
   - `person_terminal_in_in_place_checkout_is_person`
   - `in_place_agent_is_agent_by_marker`

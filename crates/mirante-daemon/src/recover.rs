@@ -8,7 +8,8 @@
 //!
 //! An archive the crash interrupted (`Archiving`) is finished: the worktree is removed if
 //! still there (git refuses a dirty one: the task then goes back to `Active`, with an
-//! `archive_abandoned` event) and the task becomes `Archived`. Checkouts under the worktree
+//! `archive_abandoned` event) and the task becomes `Archived`; an in-place task is only
+//! marked `Archived` (the person's checkout is never touched). Checkouts under the worktree
 //! root that no task owns (a crash between `git worktree add` and the task row) are
 //! reported as `worktree_orphan` events, never deleted.
 //!
@@ -139,6 +140,16 @@ impl Hub {
     /// Finishes an archive a crash interrupted (git work under the hub lock is fine here:
     /// no client is served before recovery ends).
     fn finish_archive(&self, st: &mut State, task: &Task, report: &mut Recovery) -> Result<()> {
+        // In place: the person's own checkout. Only the task is archived; its folder,
+        // branch and changes are never touched (its shells were not live: nothing to close).
+        if task.placement == mirante_core::model::Placement::InPlace {
+            st.store.transition_lifecycle(&task.id, Lifecycle::Archived)?;
+            if let Err(e) = crate::hub::remove_session_dir(&self.paths, &task.id) {
+                st.log_error(Some(&task.id), "removing the archived task's session files", &e);
+            }
+            report.archives_finished += 1;
+            return Ok(());
+        }
         // A workspace task: every repo worktree and the folder (`path` is the folder).
         let (path, removed) = match &task.workspace_path {
             Some(ws) => {
@@ -642,6 +653,33 @@ mod tests {
         assert_eq!(hub2.get_task(&t.id).unwrap().task.lifecycle, Lifecycle::Active);
         assert!(std::path::Path::new(&t.worktree_path).join("wip.txt").exists());
         assert!(task_kinds(&hub2, &t.id).iter().any(|e| e.kind == "archive_abandoned"));
+    }
+
+    /// In place, an archive a crash interrupted only marks the task archived: the person's
+    /// folder, branch and changes are never touched.
+    #[test]
+    fn recovery_never_removes_in_place_checkout() {
+        let k = file_kit();
+        k.git(&["checkout", "-q", "-b", "feature/checkout"]);
+        std::fs::write(k.repo.join("README"), "hi\nmine\n").unwrap();
+        std::fs::write(k.repo.join("draft.txt"), "untracked\n").unwrap();
+        let t = k.create_here(AgentKind::Claude).task;
+        let session_dir = k.hub.paths().session_dir(&t.id);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        k.hub.lock().store.transition_lifecycle(&t.id, Lifecycle::Archiving).unwrap();
+        let status = |dir: &std::path::Path| {
+            let o = std::process::Command::new("git").arg("-C").arg(dir).args(["status", "--porcelain", "-b"]).output();
+            String::from_utf8_lossy(&o.unwrap().stdout).into_owned()
+        };
+        let before = status(&k.repo);
+        let (hub2, r) = crash_and_recover(&k);
+        assert_eq!((r.archives_finished, r.archives_abandoned), (1, 0));
+        assert_eq!(hub2.get_task(&t.id).unwrap().task.lifecycle, Lifecycle::Archived);
+        assert_eq!(status(&k.repo), before, "branch and changes as they were");
+        assert_eq!(std::fs::read_to_string(k.repo.join("README")).unwrap(), "hi\nmine\n");
+        assert!(k.repo.join("draft.txt").exists() && k.repo.join(".git").exists());
+        assert!(!session_dir.exists(), "the session files go");
+        assert!(r.orphan_worktrees.is_empty(), "{:?}", r.orphan_worktrees);
     }
 
     #[test]
