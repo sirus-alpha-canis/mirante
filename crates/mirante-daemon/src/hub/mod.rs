@@ -441,6 +441,20 @@ pub(crate) fn remove_session_dir(paths: &Paths, task_id: &str) -> std::result::R
     }
 }
 
+/// Removes `<home>/tmp/snapshots/<task>/` (an in-place task's snapshot objects) of a task
+/// that will never run again, through descriptors.
+pub(crate) fn remove_snapshot_objects(paths: &Paths, task_id: &str) -> std::result::Result<(), String> {
+    use mirante_core::safedir::SafeDir;
+    let Some(snapshots) = SafeDir::open(paths.home(), &["tmp", "snapshots"]).map_err(|e| e.to_string())? else {
+        return Ok(());
+    };
+    match snapshots.stat(task_id).map_err(|e| e.to_string())? {
+        Some(e) if e.is_dir() => snapshots.remove_tree(task_id).map_err(|e| e.to_string()),
+        Some(_) => snapshots.unlink(task_id).map_err(|e| e.to_string()),
+        None => Ok(()),
+    }
+}
+
 /// Highest event seq in the store (0 when empty).
 fn last_seq(store: &Store) -> Result<u64> {
     let mut seq = 0;
@@ -1086,16 +1100,47 @@ impl Hub {
         match scope.unwrap_or_default() {
             DiffScope::Uncommitted => crate::diff::in_place_diff(dir, None).map_err(HubError::Conflict),
             DiffScope::SinceStart => {
-                let start = self.lock().store.last_task_event(&t.id, CHECKOUT_SNAPSHOT)?;
-                let tree = start.as_ref().and_then(|e| e.payload["tree"].as_str()).ok_or_else(|| {
-                    HubError::Conflict(format!(
-                        "task {} has no snapshot yet: it is taken when a session starts",
-                        t.branch
-                    ))
-                })?;
-                self.with_temp_index(|index| crate::diff::in_place_diff(dir, Some((tree, index))))
+                let (start, failed) = {
+                    let st = self.lock();
+                    (
+                        st.store.last_task_event(&t.id, CHECKOUT_SNAPSHOT)?,
+                        st.store.last_task_event(&t.id, CHECKOUT_SNAPSHOT_FAILED)?,
+                    )
+                };
+                let Some(start) = start.as_ref().and_then(|e| e.payload["tree"].as_str()).map(str::to_string) else {
+                    return Err(HubError::Conflict(match failed {
+                        Some(f) => format!(
+                            "the checkout could not be snapshotted when task {}'s first session started ({}): \
+                             \"since task start\" is not available for this task; Uncommitted still shows every change",
+                            t.branch,
+                            f.payload["error"].as_str().unwrap_or("unknown error")
+                        ),
+                        None => format!("task {} has no snapshot yet: it is taken when a session starts", t.branch),
+                    }));
+                };
+                let (now, store) = self.snapshot_now(t, dir)?;
+                crate::diff::in_place_diff(dir, Some((&start, &now, &store))).map_err(HubError::Conflict)
             }
         }
+    }
+
+    /// The checkout's working tree now, as a tree in the task's snapshot store: once per
+    /// view (never cached, so a view right after a turn end is never stale).
+    fn snapshot_now(&self, t: &Task, dir: &Path) -> Result<(String, crate::diff::SnapshotStore)> {
+        let store = self.snapshot_store(t, dir)?;
+        let limit = self.git_read_limit;
+        let tree = self.with_temp_index(|index| crate::diff::snapshot_tree(dir, &store, index, limit))?;
+        Ok((tree, store))
+    }
+
+    /// The task's snapshot object store: `<home>/tmp/snapshots/<task>/objects` (made 0700
+    /// through descriptors), the checkout's own objects read beside it. Removed with the task
+    /// ([`remove_snapshot_objects`]).
+    fn snapshot_store(&self, t: &Task, dir: &Path) -> Result<crate::diff::SnapshotStore> {
+        let made =
+            mirante_core::safedir::SafeDir::create(self.paths.home(), &["tmp", "snapshots", &t.id, "objects"], 0o700)
+                .map_err(|e| HubError::Conflict(format!("the snapshot folder: {e}")))?;
+        crate::diff::SnapshotStore::of(dir, made.path(), self.git_read_limit).map_err(HubError::Conflict)
     }
 
     /// Runs `f` with a fresh temporary index path in Mirante's private scratch (the file is
@@ -1111,10 +1156,13 @@ impl Hub {
 
     /// In place: records the checkout's working tree now (untracked files included) as a
     /// tree object, in a `checkout_snapshot` event; `since_start` diffs against the newest.
-    /// Only objects are written to the repository. Returns the tree id.
+    /// Objects are written to Mirante's own store ([`Hub::snapshot_store`]), never to the
+    /// repository. Returns the tree id.
     pub(crate) fn snapshot_checkout(&self, t: &Task) -> Result<String> {
         let dir = self.task_dir(t).map_err(HubError::Conflict)?;
-        let tree = self.with_temp_index(|index| crate::diff::snapshot_tree(&dir, index))?;
+        let store = self.snapshot_store(t, &dir)?;
+        let limit = self.git_read_limit;
+        let tree = self.with_temp_index(|index| crate::diff::snapshot_tree(&dir, &store, index, limit))?;
         let mut st = self.lock();
         st.event(Some(&t.id), CHECKOUT_SNAPSHOT, json!({ "tree": tree }))?;
         st.publish();
@@ -1122,21 +1170,38 @@ impl Hub {
     }
 
     /// In place, at session start: the checkout is checked ([`Hub::task_dir`]: a launch
-    /// there is refused when it fails), its working tree snapshotted when the task has no
-    /// snapshot yet (so "since task start" keeps meaning the task's start across sessions
-    /// and resumes), and its branch compared ([`Hub::check_checkout_branch`]). Nothing for
-    /// a worktree task.
+    /// there is refused when it fails), its working tree snapshotted before the task's
+    /// first session only (so "since task start" keeps meaning the task's start across
+    /// sessions and resumes), and its branch compared ([`Hub::check_checkout_branch`]).
+    /// A first snapshot that fails, or a task whose session already ran without one, gets
+    /// a [`CHECKOUT_SNAPSHOT_FAILED`] instead and never a later "first" snapshot (it would
+    /// hide what the earlier sessions changed): `since_start` then says why, Uncommitted
+    /// still works and the agent may run. Nothing for a worktree task.
     pub(crate) fn prepare_in_place(&self, reference: &str) -> Result<()> {
         let t = self.lock().resolve(reference)?;
         if t.placement != Where::InPlace || t.lifecycle == Lifecycle::Archived {
             return Ok(());
         }
         self.task_dir(&t).map_err(HubError::Conflict)?;
-        let snapped = self.lock().store.last_task_event(&t.id, CHECKOUT_SNAPSHOT)?.is_some();
-        if !snapped {
-            if let Err(e) = self.snapshot_checkout(&t) {
-                // The diff's "since task start" says there is no snapshot; the agent may run.
-                self.lock().log_error(Some(&t.id), "snapshot of the checkout at session start", &e);
+        let (snapped, failed, ran) = {
+            let st = self.lock();
+            (
+                st.store.last_task_event(&t.id, CHECKOUT_SNAPSHOT)?.is_some(),
+                st.store.last_task_event(&t.id, CHECKOUT_SNAPSHOT_FAILED)?.is_some(),
+                st.store.last_task_event(&t.id, "session_launch")?.is_some(),
+            )
+        };
+        if !snapped && !failed {
+            let why = if ran {
+                Err("a session ran before any snapshot was taken".to_string())
+            } else {
+                self.snapshot_checkout(&t).map(drop).map_err(|e| e.to_string())
+            };
+            if let Err(e) = why {
+                let mut st = self.lock();
+                st.log_error(Some(&t.id), "snapshot of the checkout at session start", &e);
+                st.event(Some(&t.id), CHECKOUT_SNAPSHOT_FAILED, json!({ "error": e }))?;
+                st.publish();
             }
         }
         self.check_checkout_branch(&t.id);
@@ -1551,6 +1616,9 @@ impl Hub {
         if let Err(e) = remove_session_dir(&self.paths, &task.id) {
             st.log_error(Some(&task.id), "removing the archived task's session files", &e);
         }
+        if let Err(e) = remove_snapshot_objects(&self.paths, &task.id) {
+            st.log_error(Some(&task.id), "removing the archived task's snapshot objects", &e);
+        }
         // Its attachments went with the session dir.
         self.forget_attachments(&task.id);
         if let Some(g) = &t.group_id {
@@ -1675,6 +1743,9 @@ pub(crate) fn mixed_tenants_reason(tenants: &[String]) -> String {
 
 /// The event that records an in-place checkout's working tree at session start.
 pub(crate) const CHECKOUT_SNAPSHOT: &str = "checkout_snapshot";
+/// In place: the snapshot before the task's first session could not be taken (`error`);
+/// "since task start" is then refused for good.
+pub(crate) const CHECKOUT_SNAPSHOT_FAILED: &str = "checkout_snapshot_failed";
 /// The event that says an in-place checkout left the task's branch (`{from, to, moved:
 /// true}`, `to` null when detached) or came back to it (`moved: false`). The newest one is
 /// [`TaskView::checkout_moved`].
@@ -2169,6 +2240,7 @@ mod tests {
         let status_before = git_out(&k.repo, &["status", "--porcelain"]);
         let index = || std::fs::read(k.repo.join(".git/index")).unwrap();
         let index_before = index();
+        let objects_before = files_under(&k.repo.join(".git/objects"));
         let tree = k.hub.snapshot_checkout(&t).unwrap();
         assert_eq!(
             k.hub.lock().store.last_task_event(&t.id, CHECKOUT_SNAPSHOT).unwrap().unwrap().payload["tree"],
@@ -2177,7 +2249,10 @@ mod tests {
         // The snapshot changed nothing the person sees: files, index, status.
         assert_eq!(git_out(&k.repo, &["status", "--porcelain"]), status_before);
         assert_eq!(index(), index_before);
-        assert_eq!(git_out(&k.repo, &["cat-file", "-t", &tree]), "tree");
+        // Its objects live in Mirante's folder, never in the person's repository.
+        let own = k.hub.paths().tmp().join("snapshots").join(&t.id).join("objects");
+        assert!(own.join(&tree[..2]).join(&tree[2..]).is_file());
+        assert_eq!(files_under(&k.repo.join(".git/objects")), objects_before);
         // Nothing changed since: an empty diff.
         let d = diff_scoped(&k, &t.id, DiffScope::SinceStart);
         assert!(d.files.is_empty() && d.patch.is_empty(), "{d:?}");
@@ -2193,7 +2268,31 @@ mod tests {
         let all = diff_scoped(&k, &t.id, DiffScope::Uncommitted);
         assert!(all.patch.contains("+mine") && all.patch.contains("+agent"));
         assert_eq!(all.untracked, vec!["draft.txt".to_string(), "lib.rs".to_string()]);
-        assert_eq!(std::fs::read_dir(k.hub.paths().tmp()).unwrap().count(), 0, "temporary indexes are removed");
+        let left: Vec<_> = std::fs::read_dir(k.hub.paths().tmp()).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("snapshots")], "temporary indexes are removed");
+        // Viewing "since task start" wrote nothing to the repository either.
+        assert_eq!(files_under(&k.repo.join(".git/objects")), objects_before);
+        // The task's snapshot objects go with the task.
+        k.hub.archive(&t.id).unwrap();
+        assert!(!k.hub.paths().tmp().join("snapshots").join(&t.id).exists());
+    }
+
+    /// Every file under `dir` (its relative paths, sorted).
+    fn files_under(dir: &Path) -> Vec<std::path::PathBuf> {
+        fn walk(base: &Path, d: &Path, out: &mut Vec<std::path::PathBuf>) {
+            for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(base, &p, out);
+                } else {
+                    out.push(p.strip_prefix(base).unwrap().to_path_buf());
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(dir, dir, &mut out);
+        out.sort();
+        out
     }
 
     #[test]

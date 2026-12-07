@@ -102,6 +102,9 @@ pub struct Git {
     /// Why this invocation must not run: the repository's filters could not be listed (in
     /// time), so they could not be neutralized.
     refused: Option<String>,
+    /// Variables set after the clearing: a private index ([`Git::index_file`]) or object
+    /// store ([`Git::object_store`]) the daemon owns.
+    env: Vec<(OsString, OsString)>,
 }
 
 /// Longest the filter listing (`git config`, which executes nothing) may take.
@@ -115,12 +118,12 @@ impl Git {
 
     /// git in `dir` with the generic hardening only: filters stay (`git worktree add`).
     pub fn checkout(dir: &Path) -> Git {
-        Git { dir: Some(dir.to_path_buf()), overrides: Vec::new(), args: Vec::new(), refused: None }
+        Git { dir: Some(dir.to_path_buf()), overrides: Vec::new(), args: Vec::new(), refused: None, env: Vec::new() }
     }
 
     /// git outside any repository (e.g. `check-ref-format`).
     pub fn global() -> Git {
-        Git { dir: None, overrides: Vec::new(), args: Vec::new(), refused: None }
+        Git { dir: None, overrides: Vec::new(), args: Vec::new(), refused: None, env: Vec::new() }
     }
 
     /// Also neutralizes the filters named by `other`'s config (a worktree with its own
@@ -143,6 +146,26 @@ impl Git {
             }
             Err(e) => self.refused = Some(format!("the repository's filter config could not be read: {e}")),
         }
+        self
+    }
+
+    /// Reads and writes the index at `index` (a file the daemon owns) instead of the
+    /// checkout's own.
+    pub fn index_file(mut self, index: &Path) -> Git {
+        self.env.push(("GIT_INDEX_FILE".into(), index.as_os_str().to_os_string()));
+        // A split index or untracked cache would write its shared files into `.git`.
+        self.overrides.push("core.splitIndex=false".into());
+        self.overrides.push("core.untrackedCache=false".into());
+        self
+    }
+
+    /// Writes new objects into `objects` (a directory the daemon owns) and reads the
+    /// repository's own object directory `alternate` beside it: nothing lands in the
+    /// repository's object store.
+    pub fn object_store(mut self, objects: &Path, alternate: &Path) -> Git {
+        self.env.push(("GIT_OBJECT_DIRECTORY".into(), objects.as_os_str().to_os_string()));
+        self.env.push(("GIT_ALTERNATE_OBJECT_DIRECTORIES".into(), quote_alternate(alternate)));
+        self.overrides.push("gc.auto=0".into());
         self
     }
 
@@ -175,6 +198,7 @@ impl Git {
             cmd.env_remove(var);
         }
         cmd.envs(ENV.iter().copied());
+        cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         if let Some(dir) = &self.dir {
             cmd.arg("-C").arg(dir);
         }
@@ -236,6 +260,21 @@ impl Git {
         };
         Ok(Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
     }
+}
+
+/// One entry of `GIT_ALTERNATE_OBJECT_DIRECTORIES`, C-quoted (git splits the variable on
+/// `:` unless the entry starts with `"`).
+fn quote_alternate(path: &Path) -> OsString {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let mut out = vec![b'"'];
+    for &b in path.as_os_str().as_bytes() {
+        if b == b'"' || b == b'\\' {
+            out.push(b'\\');
+        }
+        out.push(b);
+    }
+    out.push(b'"');
+    OsString::from_vec(out)
 }
 
 /// Names of the filter drivers `dir`'s config defines (any scope git reads there), read
@@ -360,6 +399,42 @@ mod tests {
         let cleared: Vec<_> = cmd.get_envs().filter(|(_, v)| v.is_none()).map(|(k, _)| k.to_owned()).collect();
         assert!(cleared.iter().any(|k| k == "GIT_DIR") && cleared.iter().any(|k| k == "GIT_EXTERNAL_DIFF"));
         assert!(cmd.get_envs().any(|(k, v)| k == "GIT_OPTIONAL_LOCKS" && v == Some(OsStr::new("0"))));
+    }
+
+    /// A private object store: objects written go to Mirante's directory, the repository's
+    /// own stay readable through the alternate (a path with `:` and `"` included), and the
+    /// repository's object store gains nothing.
+    #[test]
+    fn an_object_store_writes_outside_the_repository() {
+        let dir = TempDir::new("git-objects");
+        plain(dir.path(), &["init", "-q"]);
+        std::fs::write(dir.path().join("a"), "committed\n").unwrap();
+        plain(dir.path(), &["add", "a"]);
+        let repo_objects = dir.path().join(".git/objects");
+        let mine = dir.path().join("own: \"store\"");
+        std::fs::create_dir_all(&mine).unwrap();
+        let count = |d: &Path| walk(d);
+        let before = count(&repo_objects);
+        std::fs::write(dir.path().join("b"), "new content\n").unwrap();
+        let out =
+            Git::new(dir.path()).object_store(&mine, &repo_objects).args(["hash-object", "-w", "b"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let oid = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        assert_eq!(count(&repo_objects), before, "nothing new in the repository");
+        assert!(mine.join(&oid[..2]).join(&oid[2..]).is_file());
+        // The repository's own objects are still read (the staged `a`).
+        let a =
+            Git::new(dir.path()).object_store(&mine, &repo_objects).args(["cat-file", "-p", ":a"]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&a.stdout), "committed\n");
+        // A plain git in the repository does not see the private object.
+        let plain_git = Git::new(dir.path()).args(["cat-file", "-e", &oid]).output().unwrap();
+        assert!(!plain_git.status.success());
+    }
+
+    fn walk(d: &Path) -> usize {
+        std::fs::read_dir(d)
+            .map(|rd| rd.flatten().map(|e| if e.path().is_dir() { walk(&e.path()) } else { 1 }).sum())
+            .unwrap_or(0)
     }
 
     #[test]

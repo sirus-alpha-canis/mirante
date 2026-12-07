@@ -2657,6 +2657,50 @@ mod tests {
         assert_eq!(k.kinds(&t.id).iter().filter(|e| *e == "checkout_snapshot").count(), 1, "snapshot taken once");
     }
 
+    /// A first snapshot that fails is recorded, never retried as a "first" one once a
+    /// session ran (it would hide that session's edits), and "since task start" says why.
+    #[test]
+    fn a_failed_first_snapshot_is_recorded_and_never_taken_later() {
+        use mirante_ipc::types::{DiffScope, TaskDiffParams};
+        let k = Kit::new();
+        let t = k.create_here(AgentKind::Claude).task;
+        // Mirante's snapshot folder cannot be made: the snapshot fails.
+        let tmp = k.hub.paths().tmp();
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("snapshots"), "in the way").unwrap();
+        k.hub.start_session(StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        k.emit(DriverEvent::Boot(BootState::Ready));
+        let kinds = k.kinds(&t.id);
+        assert!(kinds.contains(&"checkout_snapshot_failed".to_string()), "{kinds:?}");
+        assert!(!kinds.contains(&"checkout_snapshot".to_string()));
+        let since =
+            |k: &Kit| k.hub.task_diff_in(&TaskDiffParams { task: t.id.clone(), scope: Some(DiffScope::SinceStart) });
+        let e = since(&k).unwrap_err();
+        assert!(matches!(&e, HubError::Conflict(m) if m.contains("could not be snapshotted")), "{e:?}");
+        // Uncommitted still works.
+        k.hub.task_diff_in(&TaskDiffParams { task: t.id.clone(), scope: Some(DiffScope::Uncommitted) }).unwrap();
+        // The session edits the checkout; a later start never takes a "first" snapshot.
+        std::fs::write(k.repo.join("agent.txt"), "session 1\n").unwrap();
+        k.hub.stop(&t.id).unwrap();
+        std::fs::remove_file(tmp.join("snapshots")).unwrap();
+        k.hub.start_session(StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        assert!(!k.kinds(&t.id).contains(&"checkout_snapshot".to_string()));
+        assert!(matches!(since(&k), Err(HubError::Conflict(m)) if m.contains("could not be snapshotted")));
+    }
+
+    /// A task whose session ran before any snapshot (made before snapshots existed) gets
+    /// none either: it would not be the task's start.
+    #[test]
+    fn no_first_snapshot_after_a_session_already_ran() {
+        let k = Kit::new();
+        let t = k.create_here(AgentKind::Claude).task;
+        k.hub.lock().event(Some(&t.id), "session_launch", json!({})).unwrap();
+        k.hub.start_session(StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        let kinds = k.kinds(&t.id);
+        assert!(!kinds.contains(&"checkout_snapshot".to_string()), "{kinds:?}");
+        assert!(kinds.contains(&"checkout_snapshot_failed".to_string()));
+    }
+
     #[test]
     fn a_codex_turn_end_in_place_checks_the_branch() {
         let k = Kit::new();

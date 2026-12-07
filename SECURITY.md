@@ -49,6 +49,14 @@ defends, and what it cannot:
   - A branch switch under the agent is flagged, and auto-resume stops until it is back.
   - The person's concurrent edits are not prevented; the "since task start" diff tells them
     apart.
+  - "Since task start" snapshots write nothing to the person's repository: the snapshot
+    objects live under `~/.mirante/tmp/snapshots/<task>/` (git reads the repository's own
+    objects beside them as an alternate; it may refresh the timestamp of an object the
+    repository already has) and go when the task is deleted. Each snapshot git run is
+    time-limited. Filters are not run (no hooks, fsmonitor or clean/smudge filters), so a
+    Git LFS or git-crypt file is hashed as stored on disk. If the snapshot before the
+    task's first session fails, the task says so and "since task start" stays off for it
+    (a later snapshot would hide what the first session changed); Uncommitted still works.
   - **Residual risk:** an in-place agent is recognised by its process tree, tty and
     environment markers. There is no cwd fallback for a person's checkout (so the person's
     own terminal there stays a person), so an agent that scrubs its environment and escapes

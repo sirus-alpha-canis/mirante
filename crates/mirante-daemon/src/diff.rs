@@ -8,6 +8,7 @@
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::Duration;
 
 use mirante_core::git::Git;
 use mirante_core::model::TaskRepo;
@@ -195,10 +196,9 @@ fn base_of(repo: &Path, stored: Option<&str>) -> Result<String, String> {
     }
 }
 
-/// The numstat and patch of `git diff <against>` in `dir` (the patch cut at `cap`):
+/// The numstat and patch of `git diff <against>` run by `wt` (the patch cut at `cap`):
 /// `(files, files cut, patch, patch cut)`.
-fn diff_of(dir: &Path, against: &[&str], cap: usize) -> Result<(Vec<DiffFile>, bool, String, bool), String> {
-    let wt = Git::new(dir);
+fn diff_of(wt: Git, against: &[&str], cap: usize) -> Result<(Vec<DiffFile>, bool, String, bool), String> {
     let numstat =
         wt.clone().args(["diff", "--numstat", "-z"]).args(DIFF_OPTS).arg("--end-of-options").args(against).arg("--");
     let (bytes, cut) = read_capped(&numstat, LIST_CAP)?;
@@ -217,53 +217,82 @@ fn untracked_of(dir: &Path) -> Result<(Vec<String>, bool), String> {
     Ok(records(&bytes, cut))
 }
 
+/// Where an in-place task's snapshot objects go: `objects`, a directory Mirante owns
+/// (under its home), with the checkout's own object directory `alternate` read beside it.
+/// Nothing is written to the person's repository: a raw LFS or git-crypt file, a big
+/// untracked file, lands in Mirante's folder and goes with the task.
+#[derive(Debug, Clone)]
+pub struct SnapshotStore {
+    pub objects: std::path::PathBuf,
+    pub alternate: std::path::PathBuf,
+}
+
+impl SnapshotStore {
+    /// The store for the checkout `dir` writing into `objects` (which must exist).
+    pub fn of(dir: &Path, objects: &Path, limit: Duration) -> Result<SnapshotStore, String> {
+        let alternate =
+            git_within(&Git::new(dir), &["rev-parse", "--path-format=absolute", "--git-path", "objects"], limit)?;
+        Ok(SnapshotStore { objects: objects.to_path_buf(), alternate: alternate.trim().into() })
+    }
+
+    fn git(&self, dir: &Path) -> Git {
+        Git::new(dir).object_store(&self.objects, &self.alternate)
+    }
+}
+
+/// `git <args>` killed after `limit`; its trimmed stdout.
+fn git_within(g: &Git, args: &[&str], limit: Duration) -> Result<String, String> {
+    let out = g.clone().args(args).output_timeout(limit).map_err(|e| format!("git {}: {e}", args.join(" ")))?;
+    if !out.status.success() {
+        return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 /// The working tree of the checkout `dir` as a tree object, untracked files included
 /// (ignored ones not), written through the temporary index `index` (a copy of the
-/// checkout's own index, so only changed files are hashed; removed after). Only objects are
-/// written: the checkout's files, index and refs stay as they are.
-pub fn snapshot_tree(dir: &Path, index: &Path) -> Result<String, String> {
-    let real = git(dir, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+/// checkout's own index, so only changed files are hashed; removed after) into `store`.
+/// The checkout's files, index, refs and object store stay as they are. Each git run is
+/// killed after `limit`. Filters are not run (hardened git), so an LFS or git-crypt file
+/// is hashed as stored on disk.
+pub fn snapshot_tree(dir: &Path, store: &SnapshotStore, index: &Path, limit: Duration) -> Result<String, String> {
+    let real = git_within(&Git::new(dir), &["rev-parse", "--path-format=absolute", "--git-path", "index"], limit)?;
     let _ = std::fs::remove_file(index);
-    if std::fs::copy(real.trim(), index).is_err() {
+    if std::fs::copy(&real, index).is_err() {
         let _ = std::fs::remove_file(index);
     }
-    let run = |args: &[&str]| -> Result<String, String> {
-        let mut cmd = Git::new(dir).args(args).command();
-        cmd.env("GIT_INDEX_FILE", index);
-        let out = cmd.output().map_err(|e| format!("git: {e}"))?;
-        if !out.status.success() {
-            return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
-        }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
-    };
-    let tree = run(&["add", "-A", "--", "."]).and_then(|_| run(&["write-tree"]));
+    let g = store.git(dir).index_file(index);
+    let tree = git_within(&g, &["add", "-A", "--", "."], limit).and_then(|_| git_within(&g, &["write-tree"], limit));
     let _ = std::fs::remove_file(index);
     let tree = tree?;
-    if tree.len() < 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !is_oid(&tree) {
         return Err(format!("git write-tree gave {tree:?}"));
     }
     Ok(tree)
 }
 
-/// An in-place task's diff in its checkout `dir`. `since: None`: the working
-/// tree against HEAD, staged and unstaged, untracked files listed. `since: Some((start,
-/// index))`: the tree snapshot taken at session start against a fresh one (made through
-/// `index`), so what was already uncommitted then stays out; files new since then show as
-/// added, and `untracked` is empty.
-pub fn in_place_diff(dir: &Path, since: Option<(&str, &Path)>) -> Result<TaskDiff, String> {
+fn is_oid(s: &str) -> bool {
+    s.len() >= 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// An in-place task's diff in its checkout `dir`. `since: None`: the working tree against
+/// HEAD, staged and unstaged, untracked files listed. `since: Some((start, now, store))`:
+/// the tree snapshot taken at the task's start against `now` (both in `store`), so what was
+/// already uncommitted then stays out; files new since then show as added, and `untracked`
+/// is empty.
+pub fn in_place_diff(dir: &Path, since: Option<(&str, &str, &SnapshotStore)>) -> Result<TaskDiff, String> {
     let (base, merge_base, files, files_cut, patch, truncated, untracked, untracked_cut) = match since {
         None => {
             let head = git(dir, &["rev-parse", "HEAD"])?.trim().to_string();
-            let (files, files_cut, patch, truncated) = diff_of(dir, &["HEAD"], PATCH_CAP)?;
+            let (files, files_cut, patch, truncated) = diff_of(Git::new(dir), &["HEAD"], PATCH_CAP)?;
             let (untracked, untracked_cut) = untracked_of(dir)?;
             ("HEAD".to_string(), head, files, files_cut, patch, truncated, untracked, untracked_cut)
         }
-        Some((start, index)) => {
-            if start.len() < 40 || !start.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err(format!("not a snapshot: {start:?}"));
+        Some((start, now, store)) => {
+            if !is_oid(start) || !is_oid(now) {
+                return Err(format!("not a snapshot: {start:?} {now:?}"));
             }
-            let now = snapshot_tree(dir, index)?;
-            let (files, files_cut, patch, truncated) = diff_of(dir, &[start, &now], PATCH_CAP)?;
+            let (files, files_cut, patch, truncated) = diff_of(store.git(dir), &[start, now], PATCH_CAP)?;
             ("task start".to_string(), start.to_string(), files, files_cut, patch, truncated, Vec::new(), false)
         }
     };
@@ -353,7 +382,7 @@ pub fn task_diff_capped(
 ) -> Result<TaskDiff, String> {
     let base = base_of(repo, base)?;
     let merge_base = git(worktree, &["merge-base", "--end-of-options", "HEAD", &base])?.trim().to_string();
-    let (files, files_cut, patch, truncated) = diff_of(worktree, &[merge_base.as_str()], cap)?;
+    let (files, files_cut, patch, truncated) = diff_of(Git::new(worktree), &[merge_base.as_str()], cap)?;
     let (untracked, untracked_cut) = untracked_of(worktree)?;
 
     let compare_url =

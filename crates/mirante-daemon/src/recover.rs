@@ -147,6 +147,9 @@ impl Hub {
             if let Err(e) = crate::hub::remove_session_dir(&self.paths, &task.id) {
                 st.log_error(Some(&task.id), "removing the archived task's session files", &e);
             }
+            if let Err(e) = crate::hub::remove_snapshot_objects(&self.paths, &task.id) {
+                st.log_error(Some(&task.id), "removing the archived task's snapshot objects", &e);
+            }
             report.archives_finished += 1;
             return Ok(());
         }
