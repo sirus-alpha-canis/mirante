@@ -737,6 +737,10 @@ pub struct RepoState {
     /// The open in-place task that holds this checkout (its id), if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub in_place_task: Option<String>,
+    /// The checkout has a `.mirante/` folder (Mirante's repo memory). A Codex task in
+    /// place can write it without review: the cockpit warns before sending one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirante_memory: bool,
 }
 
 /// What a `task.diff` compares.
@@ -1651,8 +1655,10 @@ mod tests {
         let s = RepoState { branch: Some("feature/checkout".into()), changed: 380, ..Default::default() };
         let j = serde_json::to_value(&s).unwrap();
         assert_eq!(j["changed"], 380);
-        assert!(j.get("in_place_task").is_none());
+        assert!(j.get("in_place_task").is_none() && j.get("mirante_memory").is_none());
         assert_eq!(serde_json::from_value::<RepoState>(j).unwrap(), s);
+        let m = RepoState { mirante_memory: true, ..Default::default() };
+        assert_eq!(serde_json::to_value(&m).unwrap()["mirante_memory"], true);
     }
 
     #[test]

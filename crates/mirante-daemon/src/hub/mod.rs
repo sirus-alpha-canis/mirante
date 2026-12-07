@@ -441,6 +441,11 @@ pub(crate) fn remove_session_dir(paths: &Paths, task_id: &str) -> std::result::R
     }
 }
 
+/// The checkout has a `.mirante/` folder (its repo memory), not through a link.
+fn has_mirante_memory(checkout: &Path) -> bool {
+    std::fs::symlink_metadata(checkout.join(".mirante")).is_ok_and(|m| m.is_dir())
+}
+
 /// Removes `<home>/tmp/snapshots/<task>/` (an in-place task's snapshot objects) of a task
 /// that will never run again, through descriptors.
 pub(crate) fn remove_snapshot_objects(paths: &Paths, task_id: &str) -> std::result::Result<(), String> {
@@ -847,6 +852,9 @@ impl Hub {
                 "a task in place runs on the checkout's current branch: leave branch and base empty".into(),
             ));
         }
+        if !Path::new(&p.repo).is_absolute() {
+            return Err(HubError::Invalid(format!("{}: a task in place needs the checkout's absolute path", p.repo)));
+        }
         let home = home_dir().ok_or_else(|| HubError::Invalid("HOME is not set: cannot check the checkout".into()))?;
         let found = mirante_core::worktree::in_place_checkout(Path::new(&p.repo), self.worktrees.root(), &home)
             .map_err(HubError::Invalid)?;
@@ -873,15 +881,24 @@ impl Hub {
         let task = match st.store.create_task(new) {
             Ok(t) => t,
             Err(CoreError::CheckoutHeld { task_id, .. }) => {
-                let holder = st.store.get_task(&task_id).map(|t| format!("{} ({})", t.title, t.id)).unwrap_or(task_id);
+                let holder = match st.store.get_task(&task_id) {
+                    Ok(t) => format!("the in-place task {} ({})", t.title, t.id),
+                    Err(_) if task_id.is_empty() => "another in-place task".to_string(),
+                    Err(_) => format!("the in-place task {task_id}"),
+                };
                 return Err(HubError::Conflict(format!(
-                    "{path} is already in use by the in-place task {holder}: archive it, or start this one in a new \
-                     worktree"
+                    "{path} is already in use by {holder}: archive it, or start this one in a new worktree"
                 )));
             }
             Err(e) => return Err(e.into()),
         };
         let fixed = fix_origin(&mut st, &task, &found.path, checkout.as_deref(), &origin, &tenant, by_person);
+        // Codex's workspace-write sandbox has no per-path deny: it may write the checkout's
+        // repo memory. Recorded (the cockpit warned before sending); such notes stay unreviewed.
+        if task.agent == AgentKind::Codex && has_mirante_memory(&found.path) {
+            let payload = json!({ "agent": "codex", "path": found.path.join(".mirante").to_string_lossy() });
+            st.event(Some(&task.id), IN_PLACE_MEMORY_WRITABLE, payload)?;
+        }
         let mut v = st.view(task)?;
         v.origin = fixed;
         st.publish();
@@ -889,13 +906,26 @@ impl Hub {
     }
 
     /// Why `path` (canonical) may not be an in-place task's folder because it is inside
-    /// Mirante's home (raw and canonical): `None` when it is outside.
+    /// Mirante's home or its worktrees root, or holds either (each raw and canonical):
+    /// `None` when it is clear of both.
     fn in_place_outside_mirante(&self, path: &Path) -> Option<String> {
-        let own = self.paths.home();
-        let canon = std::fs::canonicalize(own).unwrap_or_else(|_| own.to_path_buf());
-        (path.starts_with(own) || path.starts_with(&canon)).then(|| {
-            format!("{} is inside Mirante's own folder: a task runs in place only in your own checkout", path.display())
-        })
+        let forms = |p: &Path| [p.to_path_buf(), std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())];
+        for (managed, what) in
+            [(self.paths.home(), "Mirante's own folder"), (self.worktrees.root(), "Mirante's worktrees")]
+        {
+            for m in forms(managed) {
+                if path.starts_with(&m) {
+                    return Some(format!(
+                        "{} is inside {what}: a task runs in place only in your own checkout",
+                        path.display()
+                    ));
+                }
+                if m.starts_with(path) {
+                    return Some(format!("{} holds {what}: a task cannot run in place there", path.display()));
+                }
+            }
+        }
+        None
     }
 
     /// `repo.state`: the checkout's branch, its uncommitted counts and the in-place task
@@ -935,7 +965,16 @@ impl Hub {
             .into_iter()
             .find(|t| t.placement == Where::InPlace && t.worktree_path == here)
             .map(|t| t.id);
-        Ok(RepoState { detached: branch.is_none(), branch, default_branch, changed, untracked, in_place_task })
+        let mirante_memory = has_mirante_memory(&repo);
+        Ok(RepoState {
+            detached: branch.is_none(),
+            branch,
+            default_branch,
+            changed,
+            untracked,
+            in_place_task,
+            mirante_memory,
+        })
     }
 
     fn check_agent_for_create(&self, agent: AgentKind) -> Result<()> {
@@ -1097,6 +1136,17 @@ impl Hub {
             return crate::diff::task_diff(Path::new(&t.repo_path), dir, &t.branch, t.base_ref.as_deref())
                 .map_err(HubError::Conflict);
         }
+        let d = self.in_place_diff_in(t, dir, scope)?;
+        // The checkout is checked again once git returned: one swapped meanwhile (for a link
+        // elsewhere) drops what was read.
+        match self.task_dir(t) {
+            Ok(again) if again == dir => Ok(d),
+            Ok(_) => Err(HubError::Conflict(format!("the checkout {} changed while it was read", dir.display()))),
+            Err(e) => Err(HubError::Conflict(e)),
+        }
+    }
+
+    fn in_place_diff_in(&self, t: &Task, dir: &Path, scope: Option<DiffScope>) -> Result<TaskDiff> {
         match scope.unwrap_or_default() {
             DiffScope::Uncommitted => crate::diff::in_place_diff(dir, None).map_err(HubError::Conflict),
             DiffScope::SinceStart => {
@@ -1311,11 +1361,6 @@ impl Hub {
         let canon = std::fs::canonicalize(stored).map_err(|_| format!("the checkout {} is gone", stored.display()))?;
         if canon != stored {
             return Err(format!("the checkout {} was replaced by a link; nothing was read", stored.display()));
-        }
-        let root = self.worktrees.root();
-        let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-        if canon.starts_with(root) || canon.starts_with(&root_canon) {
-            return Err(format!("{} is inside Mirante's worktrees", stored.display()));
         }
         if let Some(why) = self.in_place_outside_mirante(&canon) {
             return Err(why);
@@ -1743,6 +1788,9 @@ pub(crate) fn mixed_tenants_reason(tenants: &[String]) -> String {
 
 /// The event that records an in-place checkout's working tree at session start.
 pub(crate) const CHECKOUT_SNAPSHOT: &str = "checkout_snapshot";
+/// In place: a Codex task in a checkout with `.mirante/` (Codex has no deny rule for it:
+/// what it writes there surfaces as unreviewed memory).
+pub(crate) const IN_PLACE_MEMORY_WRITABLE: &str = "in_place_memory_writable";
 /// In place: the snapshot before the task's first session could not be taken (`error`);
 /// "since task start" is then refused for good.
 pub(crate) const CHECKOUT_SNAPSHOT_FAILED: &str = "checkout_snapshot_failed";
@@ -1949,7 +1997,8 @@ mod tests {
                 detached: false,
                 changed: 1,
                 untracked: 1,
-                in_place_task: None
+                in_place_task: None,
+                mirante_memory: false,
             }
         );
         let v = k.hub.create_task(here(&k.repo)).unwrap();
@@ -1981,6 +2030,27 @@ mod tests {
         assert_eq!((w.placement, w.base_ref.as_deref()), (Where::Worktree, Some("feature/checkout")));
     }
 
+    /// Codex in place may write the checkout's `.mirante/` memory (it has no deny rule
+    /// there): `repo.state` says the folder is there (the cockpit warns before sending) and
+    /// the task records it. Claude in place, or a checkout without it, records nothing.
+    #[test]
+    fn codex_in_place_on_a_checkout_with_memory_is_recorded() {
+        let k = Kit::new();
+        let state = |k: &Kit| k.hub.repo_state(&RepoStateParams { repo: k.repo.to_string_lossy().into_owned() });
+        assert!(!state(&k).unwrap().mirante_memory);
+        let plain = k.hub.create_task(CreateTask { agent: AgentKind::Codex, ..here(&k.repo) }).unwrap().task;
+        assert!(!k.kinds(&plain.id).contains(&IN_PLACE_MEMORY_WRITABLE.to_string()));
+        k.hub.archive(&plain.id).unwrap();
+        std::fs::create_dir_all(k.repo.join(".mirante/memory")).unwrap();
+        assert!(state(&k).unwrap().mirante_memory);
+        let claude = k.hub.create_task(CreateTask { agent: AgentKind::Claude, ..here(&k.repo) }).unwrap().task;
+        assert!(!k.kinds(&claude.id).contains(&IN_PLACE_MEMORY_WRITABLE.to_string()));
+        k.hub.archive(&claude.id).unwrap();
+        let codex = k.hub.create_task(CreateTask { agent: AgentKind::Codex, ..here(&k.repo) }).unwrap().task;
+        let ev = k.hub.lock().store.last_task_event(&codex.id, IN_PLACE_MEMORY_WRITABLE).unwrap().unwrap();
+        assert_eq!(ev.payload["agent"], "codex");
+    }
+
     #[test]
     fn task_dir_of_an_in_place_task_is_checked_at_each_access() {
         let k = Kit::new();
@@ -1998,6 +2068,25 @@ mod tests {
         assert!(k.hub.task_dir(&t).is_ok());
         std::fs::remove_dir_all(k.repo.join(".git")).unwrap();
         assert!(k.hub.task_dir(&t).unwrap_err().contains("top level"));
+    }
+
+    /// A folder that holds Mirante's home or worktrees root is never an in-place task's
+    /// folder, at creation or at any later access.
+    #[test]
+    fn in_place_refused_where_the_checkout_holds_mirante() {
+        let k = Kit::new();
+        let t = k.hub.create_task(here(&k.repo)).unwrap().task;
+        // The kit's home (and its worktrees root) live inside `k.dir`.
+        let outer = std::fs::canonicalize(k.dir.path()).unwrap();
+        let why = k.hub.in_place_outside_mirante(&outer).unwrap();
+        assert!(why.contains("holds Mirante's own folder"), "{why}");
+        let mut held = t.clone();
+        held.worktree_path = outer.to_string_lossy().into_owned();
+        let e = k.hub.task_dir(&held).unwrap_err();
+        assert!(e.contains("holds Mirante's"), "{e}");
+        let inner = std::fs::canonicalize(k.hub.paths().home()).unwrap().join("x");
+        assert!(k.hub.in_place_outside_mirante(&inner).unwrap().contains("inside Mirante's own folder"));
+        assert_eq!(k.hub.in_place_outside_mirante(&std::fs::canonicalize(&k.repo).unwrap()), None);
     }
 
     #[test]
@@ -2053,6 +2142,8 @@ mod tests {
         );
         refused(CreateTask { branch: "feat/x".into(), ..here(&k.repo) }, "leave branch and base empty");
         refused(CreateTask { base: Some("main".into()), ..here(&k.repo) }, "leave branch and base empty");
+        // A relative path would be resolved against the daemon's own folder.
+        refused(CreateTask { repo: "app".into(), ..here(&k.repo) }, "absolute path");
         let g = k
             .hub
             .create_group(mirante_ipc::types::CreateGroup {

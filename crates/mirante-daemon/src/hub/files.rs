@@ -215,7 +215,8 @@ impl Hub {
 
     /// Where `path` lives for task `t`: its worktree, or for a workspace task the selected
     /// repo its first level names (or one of the workspace's own files). Read from
-    /// Mirante's worktrees root down (see [`Resolved`]).
+    /// Mirante's worktrees root down (see [`Resolved`]); in place, from the checked
+    /// checkout ([`Hub::task_dir`]) down.
     fn resolve_file(&self, t: &mirante_core::model::Task, repos: &[TaskRepo], segs: Vec<&str>) -> Result<Resolved> {
         let levels = |p: &str| self.worktrees.rel_levels(Path::new(p)).map_err(|e| HubError::Invalid(e.to_string()));
         let at = |base: Vec<String>, rest: &[&str]| {
@@ -224,6 +225,12 @@ impl Hub {
             segs.extend(rest.iter().map(|s| s.to_string()));
             Ok(Resolved { root: self.worktrees.root().to_path_buf(), segs, base: n })
         };
+        if t.placement == mirante_core::model::Placement::InPlace {
+            // The person's checkout, checked now (canonical, still the stored path, the git
+            // top level, clear of Mirante's folders); the walk starts there.
+            let dir = self.task_dir(t).map_err(HubError::Conflict)?;
+            return Ok(Resolved { root: dir, segs: segs.iter().map(|s| s.to_string()).collect(), base: 0 });
+        }
         let Some(ws) = &t.workspace_path else {
             return at(levels(&t.worktree_path)?, &segs);
         };
@@ -260,6 +267,12 @@ impl Hub {
             wf::FileError::Symlink(m) => HubError::Invalid(wf::FileError::Symlink(shown(m)).to_string()),
             other => HubError::Invalid(other.to_string()),
         })?;
+        // In place: the checkout checked again after the read (a swap meanwhile drops it).
+        if t.placement == mirante_core::model::Placement::InPlace
+            && self.task_dir(&t).map_err(HubError::Conflict)? != at.root
+        {
+            return Err(HubError::Conflict(format!("the checkout {} changed while it was read", at.root.display())));
+        }
         // Joined only now, after a read through descriptors succeeded.
         let root = std::fs::canonicalize(&at.root).map_err(|e| HubError::NotFound(e.to_string()))?;
         let abs = at.segs.iter().fold(root, |a, s| a.join(s)).to_string_lossy().into_owned();
@@ -518,6 +531,34 @@ mod tests {
         assert!(matches!(r, Err(HubError::Invalid(ref m)) if m.contains("symlink")), "{r:?}");
         let r = tf(&k, &t.id, "missing.rs", false);
         assert!(matches!(r, Err(HubError::NotFound(_))), "{r:?}");
+    }
+
+    /// An in-place task's files are read in the person's checkout (its checked folder), by
+    /// the same descriptor walk: no traversal, symlink or `.git`, secrets hidden.
+    #[test]
+    fn task_file_of_an_in_place_task_reads_the_checkout() {
+        let k = Kit::new();
+        let t = k.create_here(mirante_core::model::AgentKind::Claude).task;
+        let wt = std::fs::canonicalize(&k.repo).unwrap();
+        std::fs::create_dir_all(wt.join("src")).unwrap();
+        std::fs::write(wt.join("src/lib.rs"), "pub fn a() {}\n").unwrap();
+        std::fs::write(wt.join(".env"), "TOKEN=abc\n").unwrap();
+        std::os::unix::fs::symlink("/etc/hosts", wt.join("hosts")).unwrap();
+        let v = tf(&k, &t.id, "src/lib.rs", false).unwrap();
+        assert_eq!(v.text.as_deref(), Some("pub fn a() {}\n"));
+        assert_eq!(v.abs, wt.join("src/lib.rs").to_string_lossy());
+        assert_eq!(tf(&k, &t.id, "README", false).unwrap().text.as_deref(), Some("hi\n"));
+        let hidden = tf(&k, &t.id, ".env", false).unwrap();
+        assert_eq!((hidden.kind, hidden.text), (FileKind::SecretHidden, None));
+        for bad in ["../app/README", "/etc/hosts", "hosts", ".git/HEAD", "a/../README"] {
+            assert!(tf(&k, &t.id, bad, false).is_err(), "{bad}");
+        }
+        assert!(matches!(tf(&k, &t.id, "missing.rs", false), Err(HubError::NotFound(_))));
+        // A checkout replaced by a link is refused before anything is read.
+        let moved = k.dir.path().join("moved");
+        std::fs::rename(&k.repo, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &k.repo).unwrap();
+        assert!(tf(&k, &t.id, "README", false).is_err());
     }
 
     #[test]

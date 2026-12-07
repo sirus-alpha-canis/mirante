@@ -277,9 +277,29 @@ fn rule_path(dir: &Path) -> Option<&str> {
 /// The deny rules of a task working in place in `checkout`: Claude never edits or writes
 /// the checkout's Mirante memory (`.mirante/**`; memory changes go through the reviewed
 /// proposals), whatever the person answers. None for a path a rule cannot spell (see
-/// [`read_only_rules`]); edits there still ask, as Claude runs in manual mode.
+/// [`read_only_rules`]); edits there still ask, as Claude runs in manual mode. Rules match
+/// paths as spelled: on a case-insensitive volume a write spelled `.MIRANTE/` is not
+/// matched, so the rule is defence in depth; a memory note an agent wrote still surfaces
+/// as unreviewed (DNA's review gate).
 pub fn in_place_deny(checkout: &Path) -> Vec<String> {
-    rule_path(checkout).map_or_else(Vec::new, |s| ["Edit", "Write"].map(|t| format!("{t}(/{s}/.mirante/**)")).to_vec())
+    // The path as given and as the filesystem names it (realpath: the on-disk case on a
+    // case-insensitive volume, links resolved), so either spelling matches.
+    let mut forms = vec![checkout.to_path_buf()];
+    if let Ok(real) = std::fs::canonicalize(checkout) {
+        if !forms.contains(&real) {
+            forms.push(real);
+        }
+    }
+    let mut rules = Vec::new();
+    for s in forms.iter().filter_map(|p| rule_path(p)) {
+        for t in ["Edit", "Write"] {
+            let r = format!("{t}(/{s}/.mirante/**)");
+            if !rules.contains(&r) {
+                rules.push(r);
+            }
+        }
+    }
+    rules
 }
 
 /// The name of the per-session plugin Mirante generates for a task's on-demand skills;
@@ -677,6 +697,28 @@ mod tests {
         );
         for bad in ["web-shop", "/a/(x)", "/a/*", "/a/b\nc", "/"] {
             assert!(in_place_deny(Path::new(bad)).is_empty(), "{bad:?}");
+        }
+    }
+
+    /// The rule also names the checkout as the filesystem does (links resolved, and on a
+    /// case-insensitive volume the on-disk case), beside the path as given.
+    #[cfg(unix)]
+    #[test]
+    fn in_place_deny_names_the_real_path_too() {
+        let d = crate::test_support::TempDir::new("deny-real");
+        let real = std::fs::canonicalize(d.path()).unwrap().join("WebShop");
+        std::fs::create_dir_all(&real).unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let rules = in_place_deny(&link);
+        let want = format!("Edit(/{}/.mirante/**)", real.display());
+        assert!(rules.contains(&want), "{rules:?}");
+        assert!(rules.contains(&format!("Edit(/{}/.mirante/**)", link.display())), "{rules:?}");
+        assert_eq!(rules.len(), 4, "{rules:?}");
+        // A differently cased spelling (when the volume ignores case) still names the real one.
+        let lower = real.with_file_name("webshop");
+        if lower.exists() {
+            assert!(in_place_deny(&lower).contains(&want));
         }
     }
 

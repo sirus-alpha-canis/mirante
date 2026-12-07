@@ -177,8 +177,8 @@ pub fn in_place_problem(path: &Path, root: &Path, home: &Path) -> Option<String>
 
 /// The checkout at `path`, when an in-place task may run there: `path` (realpathed) is the
 /// top level of a non-bare repository with a commit, on a branch (not a detached HEAD), and
-/// is neither `/`, `home`, nor inside `home/.mirante` or the worktrees `root` (each compared
-/// raw and canonical, so a symlink into them is caught).
+/// is neither `/`, `home`, nor inside `home/.mirante` or the worktrees `root`, nor holds
+/// either of them (each compared raw and canonical, so a symlink into them is caught).
 pub fn in_place_checkout(path: &Path, root: &Path, home: &Path) -> std::result::Result<InPlaceCheckout, String> {
     let shown = path.display();
     let canon = std::fs::canonicalize(path).map_err(|e| format!("{shown} cannot be used in place: {e}"))?;
@@ -198,6 +198,11 @@ pub fn in_place_checkout(path: &Path, root: &Path, home: &Path) -> std::result::
         let inside = forms(&managed).iter().any(|m| canon.starts_with(m) || path.starts_with(m));
         if inside {
             return Err(format!("{shown} is inside {what}: a task runs in place only in your own checkout"));
+        }
+        // The other way round: the agent would write Mirante's state from the checkout.
+        let holds = forms(&managed).iter().any(|m| m.starts_with(&canon) || m.starts_with(path));
+        if holds {
+            return Err(format!("{shown} holds {what}: a task cannot run in place there"));
         }
     }
     let ask = |args: &[&str]| -> Option<String> {
@@ -639,7 +644,9 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&empty).unwrap();
         git(&empty, &["init", "-q"]);
         assert!(in_place_problem(&empty, &root, &home).unwrap().contains("no commit yet"));
-        assert!(in_place_problem(&home, &root, &d.path().join("elsewhere")).unwrap().contains("not a git repository"));
+        let plain = d.path().join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(in_place_problem(&plain, &root, &home).unwrap().contains("not a git repository"));
         // Detached HEAD.
         let detached = d.path().join("detached");
         git(d.path(), &["clone", "-q", checkout.to_str().unwrap(), detached.to_str().unwrap()]);
@@ -688,6 +695,33 @@ pub(crate) mod tests {
         let mine = d.path().join("mine");
         std::os::unix::fs::symlink(&checkout, &mine).unwrap();
         assert_eq!(in_place_checkout(&mine, &root, &home).unwrap().path, std::fs::canonicalize(&checkout).unwrap());
+    }
+
+    /// A checkout that holds Mirante's own folder or its worktrees root (raw or through a
+    /// link) is refused: the agent would write Mirante's state.
+    #[cfg(unix)]
+    #[test]
+    fn in_place_refuses_a_checkout_that_holds_mirante() {
+        let d = TempDir::new("in-place-holds");
+        let checkout = repo(&d);
+        let elsewhere = d.path().join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        // The worktrees root inside the checkout.
+        let root = checkout.join("wt-root");
+        std::fs::create_dir_all(&root).unwrap();
+        let e = in_place_problem(&checkout, &root, &elsewhere).unwrap();
+        assert!(e.contains("holds Mirante's worktrees"), "{e}");
+        // Given through a link from outside: its canonical form is inside.
+        let root_link = d.path().join("root-link");
+        std::os::unix::fs::symlink(&root, &root_link).unwrap();
+        assert!(in_place_problem(&checkout, &root_link, &elsewhere).unwrap().contains("holds Mirante's worktrees"));
+        // ~/.mirante inside the checkout (a home inside the checkout).
+        let home = checkout.join("me");
+        std::fs::create_dir_all(home.join(".mirante")).unwrap();
+        let e = in_place_problem(&checkout, &elsewhere.join("root"), &home).unwrap();
+        assert!(e.contains("holds Mirante's own folder"), "{e}");
+        // Neither: fine.
+        assert_eq!(in_place_problem(&checkout, &elsewhere.join("root"), &elsewhere), None);
     }
 
     #[test]

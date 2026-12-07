@@ -499,7 +499,11 @@ impl Store {
             ],
         )
         .map_err(|e| {
-            map_unique(e, || CoreError::CheckoutHeld { path: task.worktree_path.clone(), task_id: String::new() })
+            // The index caught a holder the check above missed (another writer): name it.
+            map_unique(e, || CoreError::CheckoutHeld {
+                path: task.worktree_path.clone(),
+                task_id: in_place_holder(&tx, &task.worktree_path).ok().flatten().unwrap_or_default(),
+            })
         })?;
         let mut payload = serde_json::to_value(&task)?;
         if let Some(ws) = &ws {
