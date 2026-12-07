@@ -895,7 +895,7 @@ impl Hub {
         let live = task.lifecycle != Lifecycle::Archived;
         let checked = if live { Some(self.task_dir(&task).map_err(HubError::Conflict)?) } else { None };
         let files: Vec<String> = if let Some(worktree) = &checked {
-            let d = crate::diff::task_diff(&repo, worktree, &task.branch).map_err(HubError::Conflict)?;
+            let d = self.diff_in(&task, worktree, None)?;
             d.files.into_iter().map(|f| f.path).chain(d.untracked).collect()
         } else {
             Vec::new()

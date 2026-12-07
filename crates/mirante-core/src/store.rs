@@ -716,6 +716,19 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
+    /// The task's newest event of `kind`, if any.
+    pub fn last_task_event(&self, task_id: &str, kind: &str) -> Result<Option<Event>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT seq, boot_id, task_id, kind, payload, ts_ms FROM events WHERE task_id = ?1 AND kind = ?2 \
+                 ORDER BY seq DESC LIMIT 1",
+                params![task_id, kind],
+                event_from_row,
+            )
+            .optional()?)
+    }
+
     pub fn task_events(&self, task_id: &str) -> Result<Vec<Event>> {
         let mut stmt = self.conn.prepare(
             "SELECT seq, boot_id, task_id, kind, payload, ts_ms FROM events WHERE task_id = ?1 ORDER BY seq",

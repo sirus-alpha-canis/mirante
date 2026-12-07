@@ -320,7 +320,7 @@ fn dispatch_as(hub: &Hub, caller: &Caller, who: &Identity, m: &str, p: Value) ->
         method::TASK_GET => out(hub.get_task(&params::<TaskRef>(p)?.task)),
         method::TASK_ARCHIVE => out(hub.archive_with(params::<ArchiveTask>(p)?)),
         method::TASK_EVENTS => out(hub.task_events(params(p)?)),
-        method::TASK_DIFF => out(hub.task_diff(&params::<TaskRef>(p)?.task)),
+        method::TASK_DIFF => out(hub.task_diff_in(&params(p)?)),
         method::SESSION_START => out(hub.start_session(params(p)?, false)),
         method::SESSION_RESUME => out(hub.start_session(params(p)?, true)),
         method::SESSION_TRUST => out(hub.trust(params(p)?)),

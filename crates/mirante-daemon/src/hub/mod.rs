@@ -18,8 +18,8 @@ use mirante_core::worktree::WorktreeManager;
 use mirante_core::CoreError;
 use mirante_ipc::rpc::{code, RpcError};
 use mirante_ipc::types::{
-    ArchiveTask, BootState, CreateTask, DaemonStatus, Place, RepoState, RepoStateParams, Snapshot, TaskDiff,
-    TaskEventsParams, TaskView, TASK_EVENTS_MAX,
+    ArchiveTask, BootState, CreateTask, DaemonStatus, DiffScope, Place, RepoState, RepoStateParams, Snapshot, TaskDiff,
+    TaskDiffParams, TaskEventsParams, TaskView, TASK_EVENTS_MAX,
 };
 use mirante_ipc::Paths;
 use serde_json::{json, Value};
@@ -1051,7 +1051,14 @@ impl Hub {
 
     /// The task branch's changes against its base. git runs without the hub lock held.
     pub fn task_diff(&self, reference: &str) -> Result<TaskDiff> {
-        let t = self.lock().resolve(reference)?;
+        self.task_diff_in(&TaskDiffParams { task: reference.into(), scope: None })
+    }
+
+    /// `task.diff`. A worktree task: its branch against the base it recorded (`scope` is
+    /// ignored). In place: the checkout's uncommitted changes (`uncommitted`, the default),
+    /// or what changed since the snapshot taken when its session started (`since_start`).
+    pub fn task_diff_in(&self, p: &TaskDiffParams) -> Result<TaskDiff> {
+        let t = self.lock().resolve(&p.task)?;
         if t.lifecycle == Lifecycle::Archived {
             return Err(HubError::Conflict(format!("task {} is archived; its worktree is gone", t.branch)));
         }
@@ -1061,7 +1068,54 @@ impl Hub {
             return crate::diff::workspace_diff(&repos).map_err(HubError::Conflict);
         }
         let wt = self.task_dir(&t).map_err(HubError::Conflict)?;
-        crate::diff::task_diff(Path::new(&t.repo_path), &wt, &t.branch).map_err(HubError::Conflict)
+        self.diff_in(&t, &wt, p.scope)
+    }
+
+    /// A single-repo task's diff in `dir` (its checked [`Hub::task_dir`]).
+    pub(crate) fn diff_in(&self, t: &Task, dir: &Path, scope: Option<DiffScope>) -> Result<TaskDiff> {
+        if t.placement != Where::InPlace {
+            return crate::diff::task_diff(Path::new(&t.repo_path), dir, &t.branch, t.base_ref.as_deref())
+                .map_err(HubError::Conflict);
+        }
+        match scope.unwrap_or_default() {
+            DiffScope::Uncommitted => crate::diff::in_place_diff(dir, None).map_err(HubError::Conflict),
+            DiffScope::SinceStart => {
+                let start = self.lock().store.last_task_event(&t.id, CHECKOUT_SNAPSHOT)?;
+                let tree = start.as_ref().and_then(|e| e.payload["tree"].as_str()).ok_or_else(|| {
+                    HubError::Conflict(format!(
+                        "task {} has no snapshot yet: it is taken when a session starts",
+                        t.branch
+                    ))
+                })?;
+                self.with_temp_index(|index| crate::diff::in_place_diff(dir, Some((tree, index))))
+            }
+        }
+    }
+
+    /// Runs `f` with a fresh temporary index path in Mirante's private scratch (the file is
+    /// removed after).
+    fn with_temp_index<T>(&self, f: impl FnOnce(&Path) -> std::result::Result<T, String>) -> Result<T> {
+        let tmp = self.paths.tmp();
+        std::fs::create_dir_all(&tmp).map_err(|e| HubError::Conflict(format!("{}: {e}", tmp.display())))?;
+        let index = tmp.join(format!("snapshot-{}.index", mirante_core::model::new_id()));
+        let out = f(&index);
+        let _ = std::fs::remove_file(&index);
+        out.map_err(HubError::Conflict)
+    }
+
+    /// In place: records the checkout's working tree now (untracked files included) as a
+    /// tree object, in a `checkout_snapshot` event; `since_start` diffs against the newest.
+    /// Only objects are written to the repository. Returns the tree id.
+    // Called at session start from A6 (docs/plans/2026-12-07-task-placement.md); drop the
+    // allow then.
+    #[allow(dead_code)]
+    pub(crate) fn snapshot_checkout(&self, t: &Task) -> Result<String> {
+        let dir = self.task_dir(t).map_err(HubError::Conflict)?;
+        let tree = self.with_temp_index(|index| crate::diff::snapshot_tree(&dir, index))?;
+        let mut st = self.lock();
+        st.event(Some(&t.id), CHECKOUT_SNAPSHOT, json!({ "tree": tree }))?;
+        st.publish();
+        Ok(tree)
     }
 
     /// What a group may not be (see [`workspace::Guarded`]).
@@ -1167,7 +1221,8 @@ impl Hub {
     ) -> std::result::Result<mirante_ipc::types::DiffStat, String> {
         match t.workspace_path {
             Some(_) => crate::diff::workspace_stat(&self.checked_repos(t, repos)?),
-            None => crate::diff::diff_stat(Path::new(&t.repo_path), &self.task_dir(t)?),
+            None if t.placement == Where::InPlace => crate::diff::in_place_stat(&self.task_dir(t)?),
+            None => crate::diff::diff_stat(Path::new(&t.repo_path), &self.task_dir(t)?, t.base_ref.as_deref()),
         }
     }
 
@@ -1552,6 +1607,9 @@ pub(crate) fn mixed_tenants_reason(tenants: &[String]) -> String {
 }
 
 /// How a refusal names a child: `thread <branch>` or `sub-task <branch>`.
+/// The event that records an in-place checkout's working tree at session start.
+pub(crate) const CHECKOUT_SNAPSHOT: &str = "checkout_snapshot";
+
 /// Discarding work is never done in a person's own checkout: an in-place task is archived
 /// with its folder, branch and changes left as they are.
 fn refuse_discard_in_place(tasks: &[Task]) -> Result<()> {
@@ -1970,6 +2028,124 @@ mod tests {
             .output()
             .unwrap();
         assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn diff_scoped(k: &Kit, task: &str, scope: DiffScope) -> TaskDiff {
+        k.hub.task_diff_in(&TaskDiffParams { task: task.into(), scope: Some(scope) }).unwrap()
+    }
+
+    fn paths_of(d: &TaskDiff) -> Vec<String> {
+        let mut v: Vec<String> = d.files.iter().map(|f| f.path.clone()).collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn in_place_diff_is_worktree_vs_head() {
+        let k = Kit::new();
+        let t = k.hub.create_task(here(&k.repo)).unwrap().task;
+        // The agent commits one change and leaves others staged, unstaged and untracked.
+        std::fs::write(k.repo.join("done.txt"), "committed\n").unwrap();
+        git_disarmed(&k.repo, &["add", "done.txt"]);
+        git_disarmed(&k.repo, &["commit", "-q", "-m", "done"]);
+        std::fs::write(k.repo.join("staged.txt"), "staged\n").unwrap();
+        git_disarmed(&k.repo, &["add", "staged.txt"]);
+        std::fs::write(k.repo.join("README"), "hi\nmore\n").unwrap();
+        std::fs::write(k.repo.join("new.txt"), "untracked\n").unwrap();
+        let d = k.hub.task_diff(&t.id).unwrap();
+        assert_eq!(d, diff_scoped(&k, &t.id, DiffScope::Uncommitted));
+        assert_eq!(d.base, "HEAD");
+        assert_eq!(d.merge_base, git_out(&k.repo, &["rev-parse", "HEAD"]));
+        assert_eq!(paths_of(&d), vec!["README".to_string(), "staged.txt".to_string()]);
+        assert_eq!(d.untracked, vec!["new.txt".to_string()]);
+        assert!(d.patch.contains("+more") && !d.patch.contains("committed"), "{}", d.patch);
+        let stat = k.hub.diff_stat_of(&t, &[]).unwrap();
+        assert_eq!((stat.files, stat.untracked), (2, 1));
+        // Without a session there is no snapshot to diff against.
+        let e = k.hub.task_diff_in(&TaskDiffParams { task: t.id.clone(), scope: Some(DiffScope::SinceStart) });
+        assert!(matches!(&e, Err(HubError::Conflict(m)) if m.contains("no snapshot")), "{e:?}");
+    }
+
+    #[test]
+    fn since_start_hides_preexisting_changes() {
+        let k = Kit::new();
+        std::fs::write(k.repo.join("README"), "hi\nmine\n").unwrap();
+        std::fs::write(k.repo.join("draft.txt"), "my draft\n").unwrap();
+        git_disarmed(&k.repo, &["add", "README"]);
+        let t = k.hub.create_task(here(&k.repo)).unwrap().task;
+        let status_before = git_out(&k.repo, &["status", "--porcelain"]);
+        let index = || std::fs::read(k.repo.join(".git/index")).unwrap();
+        let index_before = index();
+        let tree = k.hub.snapshot_checkout(&t).unwrap();
+        assert_eq!(
+            k.hub.lock().store.last_task_event(&t.id, CHECKOUT_SNAPSHOT).unwrap().unwrap().payload["tree"],
+            tree
+        );
+        // The snapshot changed nothing the person sees: files, index, status.
+        assert_eq!(git_out(&k.repo, &["status", "--porcelain"]), status_before);
+        assert_eq!(index(), index_before);
+        assert_eq!(git_out(&k.repo, &["cat-file", "-t", &tree]), "tree");
+        // Nothing changed since: an empty diff.
+        let d = diff_scoped(&k, &t.id, DiffScope::SinceStart);
+        assert!(d.files.is_empty() && d.patch.is_empty(), "{d:?}");
+        // The agent's work.
+        std::fs::write(k.repo.join("README"), "hi\nmine\nagent\n").unwrap();
+        std::fs::write(k.repo.join("lib.rs"), "fn agent() {}\n").unwrap();
+        let d = diff_scoped(&k, &t.id, DiffScope::SinceStart);
+        assert_eq!((d.base.as_str(), d.merge_base.as_str()), ("task start", tree.as_str()));
+        assert_eq!(paths_of(&d), vec!["README".to_string(), "lib.rs".to_string()]);
+        assert!(d.patch.contains("+agent") && !d.patch.contains("+mine"), "{}", d.patch);
+        assert!(!d.patch.contains("my draft") && d.untracked.is_empty());
+        // Uncommitted still shows everything, the person's included.
+        let all = diff_scoped(&k, &t.id, DiffScope::Uncommitted);
+        assert!(all.patch.contains("+mine") && all.patch.contains("+agent"));
+        assert_eq!(all.untracked, vec!["draft.txt".to_string(), "lib.rs".to_string()]);
+        assert_eq!(std::fs::read_dir(k.hub.paths().tmp()).unwrap().count(), 0, "temporary indexes are removed");
+    }
+
+    #[test]
+    fn snapshot_and_in_place_diffs_never_run_code_planted_in_the_checkout() {
+        let k = Kit::new();
+        let t = k.hub.create_task(here(&k.repo)).unwrap().task;
+        let marks = k.dir.path().join("marks");
+        plant_git_traps(&k.repo, &marks);
+        std::fs::write(k.repo.join(".gitattributes"), "* filter=evil diff=evil\n").unwrap();
+        std::fs::write(k.repo.join("README"), "changed\n").unwrap();
+        k.hub.snapshot_checkout(&t).unwrap();
+        std::fs::write(k.repo.join("lib.rs"), "fn a() {}\n").unwrap();
+        diff_scoped(&k, &t.id, DiffScope::SinceStart);
+        diff_scoped(&k, &t.id, DiffScope::Uncommitted);
+        assert_eq!(sprung(&marks), Vec::<String>::new());
+    }
+
+    #[test]
+    fn diff_uses_recorded_base_after_checkout_switch() {
+        let k = Kit::new();
+        // `old` stays at the first commit; trunk moves on before the task starts.
+        git_disarmed(&k.repo, &["branch", "old"]);
+        std::fs::write(k.repo.join("trunk.txt"), "on trunk\n").unwrap();
+        git_disarmed(&k.repo, &["add", "trunk.txt"]);
+        git_disarmed(&k.repo, &["commit", "-q", "-m", "trunk moves"]);
+        let t = k.create(AgentKind::Claude, "feat/base").task;
+        assert_eq!(t.base_ref.as_deref(), Some("trunk"));
+        let wt = Path::new(&t.worktree_path);
+        std::fs::write(wt.join("task.txt"), "the task\n").unwrap();
+        // The person switches the checkout to the older branch.
+        git_disarmed(&k.repo, &["checkout", "-q", "old"]);
+        let d = k.hub.task_diff(&t.id).unwrap();
+        assert_eq!(d.base, "trunk");
+        assert!(d.files.is_empty() && d.untracked == vec!["task.txt".to_string()], "{d:?}");
+        assert_eq!(k.hub.diff_stat_of(&t, &[]).unwrap().files, 0);
+        // A task made before bases were recorded follows the live branch, as before.
+        let mut older = t.clone();
+        older.base_ref = None;
+        let wt_dir = k.hub.task_dir(&older).unwrap();
+        let d = k.hub.diff_in(&older, &wt_dir, None).unwrap();
+        assert_eq!(d.base, "old");
+        assert_eq!(paths_of(&d), vec!["trunk.txt".to_string()]);
+        // A recorded base that no longer exists falls back too.
+        older.base_ref = Some("gone".into());
+        assert_eq!(k.hub.diff_in(&older, &wt_dir, None).unwrap().base, "old");
     }
 
     #[test]

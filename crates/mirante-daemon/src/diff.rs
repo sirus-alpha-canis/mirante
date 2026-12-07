@@ -173,11 +173,118 @@ pub fn github_compare_url(remote: &str, base: &str, branch: &str) -> Option<Stri
     Some(format!("https://github.com/{owner}/{repo}/compare/{}...{}?expand=1", enc(base), enc(branch)))
 }
 
-/// The diff of `worktree` (on `branch`) against its fork point from the repo checkout's
-/// current branch, which is the base `task.create` uses by default (a detached checkout
-/// falls back to its commit).
-pub fn task_diff(repo: &Path, worktree: &Path, branch: &str) -> Result<TaskDiff, String> {
-    task_diff_capped(repo, worktree, branch, PATCH_CAP)
+/// The diff of `worktree` (on `branch`) against its fork point from its base: `base` (the
+/// branch the task recorded at creation) when it still resolves, else the repo checkout's
+/// current branch, which is what `task.create` started from for an older task (a detached
+/// checkout falls back to its commit).
+pub fn task_diff(repo: &Path, worktree: &Path, branch: &str, base: Option<&str>) -> Result<TaskDiff, String> {
+    task_diff_capped(repo, worktree, branch, base, PATCH_CAP)
+}
+
+/// The base a worktree diff forks from: the recorded `stored` branch when it still names a
+/// commit, else the checkout's current branch, else its commit.
+fn base_of(repo: &Path, stored: Option<&str>) -> Result<String, String> {
+    if let Some(b) = stored.filter(|b| !b.is_empty() && !b.starts_with('-')) {
+        if git(repo, &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{b}^{{commit}}")]).is_ok() {
+            return Ok(b.to_string());
+        }
+    }
+    match git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
+        Ok(b) => Ok(b.trim().to_string()),
+        Err(_) => Ok(git(repo, &["rev-parse", "HEAD"])?.trim().to_string()),
+    }
+}
+
+/// The numstat and patch of `git diff <against>` in `dir` (the patch cut at `cap`):
+/// `(files, files cut, patch, patch cut)`.
+fn diff_of(dir: &Path, against: &[&str], cap: usize) -> Result<(Vec<DiffFile>, bool, String, bool), String> {
+    let wt = Git::new(dir);
+    let numstat =
+        wt.clone().args(["diff", "--numstat", "-z"]).args(DIFF_OPTS).arg("--end-of-options").args(against).arg("--");
+    let (bytes, cut) = read_capped(&numstat, LIST_CAP)?;
+    let (recs, files_cut) = records(&bytes, cut);
+    let files = parse_numstat(&recs);
+    // `--default-prefix`: git's `a/` `b/` whatever `diff.noprefix` / `diff.mnemonicPrefix` say.
+    let patch = wt.arg("diff").args(DIFF_OPTS).arg("--default-prefix").arg("--end-of-options").args(against).arg("--");
+    let (bytes, truncated) = read_capped(&patch, cap)?;
+    Ok((files, files_cut, text_within(bytes, cap), truncated))
+}
+
+/// Untracked files of `dir` (not ignored ones), and whether the list was cut.
+fn untracked_of(dir: &Path) -> Result<(Vec<String>, bool), String> {
+    let others = Git::new(dir).args(["ls-files", "-z", "--others", "--exclude-standard"]);
+    let (bytes, cut) = read_capped(&others, LIST_CAP)?;
+    Ok(records(&bytes, cut))
+}
+
+/// The working tree of the checkout `dir` as a tree object, untracked files included
+/// (ignored ones not), written through the temporary index `index` (a copy of the
+/// checkout's own index, so only changed files are hashed; removed after). Only objects are
+/// written: the checkout's files, index and refs stay as they are.
+pub fn snapshot_tree(dir: &Path, index: &Path) -> Result<String, String> {
+    let real = git(dir, &["rev-parse", "--path-format=absolute", "--git-path", "index"])?;
+    let _ = std::fs::remove_file(index);
+    if std::fs::copy(real.trim(), index).is_err() {
+        let _ = std::fs::remove_file(index);
+    }
+    let run = |args: &[&str]| -> Result<String, String> {
+        let mut cmd = Git::new(dir).args(args).command();
+        cmd.env("GIT_INDEX_FILE", index);
+        let out = cmd.output().map_err(|e| format!("git: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
+        }
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let tree = run(&["add", "-A", "--", "."]).and_then(|_| run(&["write-tree"]));
+    let _ = std::fs::remove_file(index);
+    let tree = tree?;
+    if tree.len() < 40 || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("git write-tree gave {tree:?}"));
+    }
+    Ok(tree)
+}
+
+/// An in-place task's diff in its checkout `dir`. `since: None`: the working
+/// tree against HEAD, staged and unstaged, untracked files listed. `since: Some((start,
+/// index))`: the tree snapshot taken at session start against a fresh one (made through
+/// `index`), so what was already uncommitted then stays out; files new since then show as
+/// added, and `untracked` is empty.
+pub fn in_place_diff(dir: &Path, since: Option<(&str, &Path)>) -> Result<TaskDiff, String> {
+    let (base, merge_base, files, files_cut, patch, truncated, untracked, untracked_cut) = match since {
+        None => {
+            let head = git(dir, &["rev-parse", "HEAD"])?.trim().to_string();
+            let (files, files_cut, patch, truncated) = diff_of(dir, &["HEAD"], PATCH_CAP)?;
+            let (untracked, untracked_cut) = untracked_of(dir)?;
+            ("HEAD".to_string(), head, files, files_cut, patch, truncated, untracked, untracked_cut)
+        }
+        Some((start, index)) => {
+            if start.len() < 40 || !start.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(format!("not a snapshot: {start:?}"));
+            }
+            let now = snapshot_tree(dir, index)?;
+            let (files, files_cut, patch, truncated) = diff_of(dir, &[start, &now], PATCH_CAP)?;
+            ("task start".to_string(), start.to_string(), files, files_cut, patch, truncated, Vec::new(), false)
+        }
+    };
+    Ok(TaskDiff {
+        base,
+        merge_base,
+        files,
+        untracked,
+        files_truncated: files_cut || untracked_cut,
+        patch,
+        truncated,
+        compare_url: None,
+        pushed: false,
+        ahead: None,
+        repos: Vec::new(),
+    })
+}
+
+/// The counts of an in-place checkout's uncommitted changes (against HEAD).
+pub fn in_place_stat(dir: &Path) -> Result<DiffStat, String> {
+    stat_against(dir, "HEAD")
 }
 
 /// A workspace task's diff: one section per repo (primary first), each patch cut at an
@@ -188,7 +295,7 @@ pub fn workspace_diff(repos: &[TaskRepo]) -> Result<TaskDiff, String> {
     let cap = (PATCH_CAP / repos.len().max(1)).max(SECTION_PATCH_MIN);
     let mut sections = Vec::with_capacity(repos.len());
     for r in repos {
-        let diff = task_diff_capped(Path::new(&r.repo_path), Path::new(&r.worktree_path), &r.branch, cap)
+        let diff = task_diff_capped(Path::new(&r.repo_path), Path::new(&r.worktree_path), &r.branch, None, cap)
             .map_err(|e| format!("{}: {e}", r.name))?;
         sections.push(RepoDiff { name: r.name.clone(), repo: r.repo_path.clone(), diff });
     }
@@ -199,18 +306,17 @@ pub fn workspace_diff(repos: &[TaskRepo]) -> Result<TaskDiff, String> {
 
 /// The counts of [`task_diff`] without its patch: files changed, lines added and removed
 /// (binary files count as files only), untracked files.
-pub fn diff_stat(repo: &Path, worktree: &Path) -> Result<DiffStat, String> {
-    let base = match git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
-        Ok(b) => b.trim().to_string(),
-        Err(_) => git(repo, &["rev-parse", "HEAD"])?.trim().to_string(),
-    };
+pub fn diff_stat(repo: &Path, worktree: &Path, base: Option<&str>) -> Result<DiffStat, String> {
+    let base = base_of(repo, base)?;
     let merge_base = git(worktree, &["merge-base", "--end-of-options", "HEAD", &base])?.trim().to_string();
+    stat_against(worktree, &merge_base)
+}
+
+/// Counts of `git diff <against>` in `worktree`, plus its untracked files.
+fn stat_against(worktree: &Path, against: &str) -> Result<DiffStat, String> {
     let wt = Git::new(worktree);
-    let numstat = wt.clone().args(["diff", "--numstat", "-z"]).args(DIFF_OPTS).args([
-        "--end-of-options",
-        merge_base.as_str(),
-        "--",
-    ]);
+    let numstat =
+        wt.clone().args(["diff", "--numstat", "-z"]).args(DIFF_OPTS).args(["--end-of-options", against, "--"]);
     let (bytes, cut) = read_capped(&numstat, LIST_CAP)?;
     let files = parse_numstat(&records(&bytes, cut).0);
     let others = wt.clone().args(["ls-files", "-z", "--others", "--exclude-standard"]);
@@ -227,8 +333,8 @@ pub fn diff_stat(repo: &Path, worktree: &Path) -> Result<DiffStat, String> {
 pub fn workspace_stat(repos: &[TaskRepo]) -> Result<DiffStat, String> {
     let mut total = DiffStat::default();
     for r in repos {
-        let d =
-            diff_stat(Path::new(&r.repo_path), Path::new(&r.worktree_path)).map_err(|e| format!("{}: {e}", r.name))?;
+        let d = diff_stat(Path::new(&r.repo_path), Path::new(&r.worktree_path), None)
+            .map_err(|e| format!("{}: {e}", r.name))?;
         total.files += d.files;
         total.added += d.added;
         total.removed += d.removed;
@@ -238,28 +344,17 @@ pub fn workspace_stat(repos: &[TaskRepo]) -> Result<DiffStat, String> {
 }
 
 /// [`task_diff`] with the patch cut at `cap` bytes.
-pub fn task_diff_capped(repo: &Path, worktree: &Path, branch: &str, cap: usize) -> Result<TaskDiff, String> {
-    let base = match git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]) {
-        Ok(b) => b.trim().to_string(),
-        Err(_) => git(repo, &["rev-parse", "HEAD"])?.trim().to_string(),
-    };
+pub fn task_diff_capped(
+    repo: &Path,
+    worktree: &Path,
+    branch: &str,
+    base: Option<&str>,
+    cap: usize,
+) -> Result<TaskDiff, String> {
+    let base = base_of(repo, base)?;
     let merge_base = git(worktree, &["merge-base", "--end-of-options", "HEAD", &base])?.trim().to_string();
-    let wt = Git::new(worktree);
-    let against = ["--end-of-options", merge_base.as_str(), "--"];
-
-    let numstat = wt.clone().args(["diff", "--numstat", "-z"]).args(DIFF_OPTS).args(against);
-    let (bytes, cut) = read_capped(&numstat, LIST_CAP)?;
-    let (recs, files_cut) = records(&bytes, cut);
-    let files = parse_numstat(&recs);
-
-    let others = wt.clone().args(["ls-files", "-z", "--others", "--exclude-standard"]);
-    let (bytes, cut) = read_capped(&others, LIST_CAP)?;
-    let (untracked, untracked_cut) = records(&bytes, cut);
-
-    // `--default-prefix`: git's `a/` `b/` whatever `diff.noprefix` / `diff.mnemonicPrefix` say.
-    let patch = wt.clone().arg("diff").args(DIFF_OPTS).arg("--default-prefix").args(against);
-    let (bytes, truncated) = read_capped(&patch, cap)?;
-    let patch = text_within(bytes, cap);
+    let (files, files_cut, patch, truncated) = diff_of(worktree, &[merge_base.as_str()], cap)?;
+    let (untracked, untracked_cut) = untracked_of(worktree)?;
 
     let compare_url =
         git(repo, &["remote", "get-url", "origin"]).ok().and_then(|u| github_compare_url(u.trim(), &base, branch));
