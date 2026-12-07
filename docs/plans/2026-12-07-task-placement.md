@@ -124,7 +124,8 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - *As built:* `method::REPO_STATE` joins `ALLOWED` (after `REPO_FILES`), pinned in `the_allowlist_is_exactly_these_methods`, in `apps/cockpit/src/security.test.ts` and as `M.repoState` in `lib/protocol.ts`. `place` (on `task.create`) and `scope` (on `task.diff`) need no bridge change: params go through as sent (test `placement_calls_reach_the_daemon_as_sent`). **No remote-device path exists:** the bridge only talks to the local daemon's Unix socket from the Tauri app (`device.rs` is the iOS Simulator pane, loopback only), so there is nothing to refuse; recorded in the `ALLOWED` comment. The fake daemon answers `repo.state` with a work-in-progress checkout (`feature/checkout`, 380 changed, 12 untracked) for Batch B.
 
 ### Batch B: cockpit
-- [ ] B1 `lib/protocol.ts`: `repoState`, `place`, `scope`; `security.test.ts`.
+- [x] B1 `lib/protocol.ts`: `repoState`, `place`, `scope`; `security.test.ts`.
+  - *As built:* `TaskView` gains `placement`, `base_ref`, `start_head`, `checkout_moved`; new `Placement`/`Place`, `DiffScope`, `RepoState` and `CheckoutMoved` (the event payload). `M.repoState` and its allowlist pin were already there from A10, so `security.test.ts` needed no change (its loop checks every `M` method against the bridge's `ALLOWED`).
 - [ ] B2 `DispatchComposer.tsx`: a "Where" chip (New worktree from [base ▾] / Work in place).
   - The smart default comes from `lib/dispatch.ts` `suggestPlace(state)`, with the reason ("on feature/checkout with 380 uncommitted files").
   - It is forced to a worktree for a group target, or when another task already holds the checkout (named).

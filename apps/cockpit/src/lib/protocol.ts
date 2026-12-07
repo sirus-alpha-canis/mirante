@@ -64,6 +64,47 @@ export interface TaskView {
   spawn_pending?: number;
   /** A thread: what it is bound to, its notes' hash, delivery and summary (absent otherwise). */
   thread?: ThreadView | null;
+  /** Where it runs (absent: a new worktree). In place, `repo_path` and `worktree_path` are
+   * both the person's own checkout. */
+  placement?: Placement;
+  /** A new worktree: the branch it was based on, by name (absent for older and in-place tasks). */
+  base_ref?: string | null;
+  /** In place: the checkout's HEAD when the task was created. */
+  start_head?: string | null;
+  /** In place: the checkout is no longer on the task's branch; auto-resume is refused. */
+  checkout_moved?: boolean;
+}
+
+/** `mirante_core::model::Placement`: where a task runs. */
+export type Placement = "worktree" | "in_place";
+
+/** `mirante_ipc::types::Place`: `task.create`'s `place` (absent: a new worktree). In place,
+ * `branch` is "" and `base` absent or "HEAD"; never with `repos`, a group or a thread. */
+export type Place = Placement;
+
+/** `mirante_ipc::types::DiffScope`: what `task.diff` compares for an in-place task. */
+export type DiffScope = "uncommitted" | "since_start";
+
+/** `repo.state`: what the composer needs to suggest where a new task runs. */
+export interface RepoState {
+  /** The current branch; null on a detached HEAD. */
+  branch: string | null;
+  /** `origin`'s default branch, else `main` or `master` when one exists locally. */
+  default_branch: string | null;
+  detached: boolean;
+  /** Tracked files with changes (staged or not). */
+  changed: number;
+  untracked: number;
+  /** The open in-place task that holds this checkout (its id). */
+  in_place_task?: string | null;
+}
+
+/** The `checkout_moved` event's payload: `to` is null on a detached HEAD; `moved` false
+ * once the checkout is back on the task's branch. */
+export interface CheckoutMoved {
+  from: string;
+  to: string | null;
+  moved: boolean;
 }
 
 export type LinkKind = "pr" | "issue" | "branch" | "message";
