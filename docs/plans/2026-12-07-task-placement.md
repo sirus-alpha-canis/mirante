@@ -83,9 +83,10 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - `archived_in_place_frees_the_lock`
   - `placement_is_fixed`
   - *As built:* `Placement` (`worktree` default, serialized only when `in_place`), `Task`/`NewTask` gain `placement`, `base_ref`, `start_head`. A second in-place task fails with `CoreError::CheckoutHeld { path, task_id }` (checked in the insert transaction; the index is the backstop, `task_id` empty then).
-- [ ] A2 `worktree.rs` `in_place_problem(path, root, home)`. Tests:
+- [x] A2 `worktree.rs` `in_place_problem(path, root, home)`. Tests:
   - `in_place_refuses_subfolder_bare_detached_home_and_mirante_paths`
   - `in_place_refuses_symlinked_path_into_root`
+  - *As built:* `in_place_checkout(path, root, home) -> Result<InPlaceCheckout {path, branch, head}, String>` does the checks and returns what the hub stores; `in_place_problem` is its `.err()`. Paths under `~/.mirante` or the root are refused before any git runs there.
 - [ ] A3 ipc `CreateTask.place`, `TaskDiffParams.scope`, `TaskView.checkout_moved`, and `repo.state` → `{branch, default_branch, detached, changed, untracked, in_place_task}`. `access.rs` (`repo.state` = Person); the classification test still passes.
 - [ ] A4 `hub/mod.rs`: in-place create, `task_dir`, no-op checkouts, discard refused. Tests:
   - `in_place_task_runs_in_the_checkout`

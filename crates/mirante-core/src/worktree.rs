@@ -158,6 +158,67 @@ pub fn checkout_problem(repo: &Path) -> Option<String> {
     None
 }
 
+/// A checkout an in-place task may run in, as [`in_place_checkout`] found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InPlaceCheckout {
+    /// Canonical path: the checkout's top level.
+    pub path: PathBuf,
+    /// Its current branch.
+    pub branch: String,
+    /// Its HEAD commit.
+    pub head: String,
+}
+
+/// Why `path` cannot hold an in-place task, in a person's words; `None` when it can.
+/// See [`in_place_checkout`].
+pub fn in_place_problem(path: &Path, root: &Path, home: &Path) -> Option<String> {
+    in_place_checkout(path, root, home).err()
+}
+
+/// The checkout at `path`, when an in-place task may run there: `path` (realpathed) is the
+/// top level of a non-bare repository with a commit, on a branch (not a detached HEAD), and
+/// is neither `/`, `home`, nor inside `home/.mirante` or the worktrees `root` (each compared
+/// raw and canonical, so a symlink into them is caught).
+pub fn in_place_checkout(path: &Path, root: &Path, home: &Path) -> std::result::Result<InPlaceCheckout, String> {
+    let shown = path.display();
+    let canon = std::fs::canonicalize(path).map_err(|e| format!("{shown} cannot be used in place: {e}"))?;
+    let forms = |p: &Path| {
+        let mut v = vec![p.to_path_buf()];
+        if let Ok(c) = std::fs::canonicalize(p) {
+            v.push(c);
+        }
+        v
+    };
+    if canon.parent().is_none() || forms(home).contains(&canon) {
+        return Err(format!("{shown} is not a project checkout: pick the repository's folder"));
+    }
+    for (managed, what) in [(home.join(".mirante"), "Mirante's own folder"), (root.to_path_buf(), "Mirante's worktrees")] {
+        let inside = forms(&managed).iter().any(|m| canon.starts_with(m) || path.starts_with(m));
+        if inside {
+            return Err(format!("{shown} is inside {what}: a task runs in place only in your own checkout"));
+        }
+    }
+    let ask = |args: &[&str]| -> Option<String> {
+        let out = Git::new(&canon).args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    if ask(&["rev-parse", "--is-bare-repository"]).as_deref() == Some("true") {
+        return Err(format!("{shown} is a bare repository: there is no checkout to work in"));
+    }
+    if let Some(problem) = checkout_problem(&canon) {
+        return Err(problem);
+    }
+    let top = ask(&["rev-parse", "--show-toplevel"]).ok_or_else(|| format!("{shown} is not a git checkout"))?;
+    let top = std::fs::canonicalize(&top).unwrap_or_else(|_| PathBuf::from(&top));
+    if top != canon {
+        return Err(format!("{shown} is a folder inside the checkout {}: run in place there", top.display()));
+    }
+    let branch = ask(&["symbolic-ref", "--quiet", "--short", "HEAD"])
+        .ok_or_else(|| format!("{shown} is on a detached HEAD: check out a branch first, or use a new worktree"))?;
+    let head = ask(&["rev-parse", "--verify", "HEAD"]).ok_or_else(|| format!("{shown} has no commit yet"))?;
+    Ok(InPlaceCheckout { path: canon, branch, head })
+}
+
 fn branch_exists(repo: &Path, branch: &str) -> Result<bool> {
     let out = Git::new(repo)
         .args(["show-ref", "--verify", "--quiet", "--end-of-options", &format!("refs/heads/{branch}")])
@@ -543,6 +604,88 @@ pub(crate) mod tests {
             "init",
         ]);
         repo
+    }
+
+    #[test]
+    fn in_place_refuses_subfolder_bare_detached_home_and_mirante_paths() {
+        let d = TempDir::new("in-place-problem");
+        let home = d.path().join("home");
+        let root = home.join(".mirante/worktrees");
+        std::fs::create_dir_all(&root).unwrap();
+        let checkout = repo(&d);
+        let git = |dir: &Path, args: &[&str]| {
+            assert!(Command::new("git").arg("-C").arg(dir).args(args).output().unwrap().status.success(), "{args:?}");
+        };
+        // The top level of a checkout on a branch, uncommitted work and all, is fine.
+        std::fs::write(checkout.join("wip.txt"), "draft\n").unwrap();
+        let ok = in_place_checkout(&checkout, &root, &home).unwrap();
+        assert_eq!(ok.path, std::fs::canonicalize(&checkout).unwrap());
+        assert_eq!(ok.branch, "trunk");
+        assert_eq!(ok.head.len(), 40);
+        assert_eq!(in_place_problem(&checkout, &root, &home), None);
+        // A subfolder names the top level.
+        let sub = checkout.join("src");
+        std::fs::create_dir_all(&sub).unwrap();
+        let e = in_place_problem(&sub, &root, &home).unwrap();
+        assert!(e.contains("inside the checkout"), "{e}");
+        // Bare.
+        let bare = d.path().join("bare.git");
+        git(d.path(), &["clone", "-q", "--bare", checkout.to_str().unwrap(), bare.to_str().unwrap()]);
+        assert!(in_place_problem(&bare, &root, &home).unwrap().contains("bare repository"));
+        // No commit yet, and not a repository at all.
+        let empty = d.path().join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        git(&empty, &["init", "-q"]);
+        assert!(in_place_problem(&empty, &root, &home).unwrap().contains("no commit yet"));
+        assert!(in_place_problem(&home, &root, &d.path().join("elsewhere")).unwrap().contains("not a git repository"));
+        // Detached HEAD.
+        let detached = d.path().join("detached");
+        git(d.path(), &["clone", "-q", checkout.to_str().unwrap(), detached.to_str().unwrap()]);
+        git(&detached, &["checkout", "-q", "--detach"]);
+        assert!(in_place_problem(&detached, &root, &home).unwrap().contains("detached HEAD"));
+        // $HOME and / themselves, even when they are repositories.
+        git(&home, &["init", "-q"]);
+        assert!(in_place_problem(&home, &root, &home).unwrap().contains("not a project checkout"));
+        assert!(in_place_problem(Path::new("/"), &root, &home).unwrap().contains("not a project checkout"));
+        // Inside ~/.mirante, or Mirante's worktrees (even with a root elsewhere).
+        let inner = home.join(".mirante/repo");
+        git(d.path(), &["clone", "-q", checkout.to_str().unwrap(), inner.to_str().unwrap()]);
+        assert!(in_place_problem(&inner, &root, &home).unwrap().contains("Mirante's own folder"));
+        let other_root = d.path().join("wt-root");
+        let managed = other_root.join("my-app/feat");
+        git(d.path(), &["clone", "-q", checkout.to_str().unwrap(), managed.to_str().unwrap()]);
+        assert!(in_place_problem(&managed, &other_root, &home).unwrap().contains("Mirante's worktrees"));
+        // A missing path.
+        assert!(in_place_problem(&d.path().join("nope"), &root, &home).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_place_refuses_symlinked_path_into_root() {
+        let d = TempDir::new("in-place-symlink");
+        let home = d.path().join("home");
+        let root = d.path().join("wt-root");
+        std::fs::create_dir_all(&home).unwrap();
+        let checkout = repo(&d);
+        let managed = root.join("my-app/feat");
+        std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        assert!(Command::new("git")
+            .args(["clone", "-q", checkout.to_str().unwrap(), managed.to_str().unwrap()])
+            .status()
+            .unwrap()
+            .success());
+        // A link outside the root that resolves into it.
+        let link = d.path().join("looks-like-mine");
+        std::os::unix::fs::symlink(&managed, &link).unwrap();
+        assert!(in_place_problem(&link, &root, &home).unwrap().contains("Mirante's worktrees"));
+        // A root given through a symlink: the canonical form still matches.
+        let root_link = d.path().join("root-link");
+        std::os::unix::fs::symlink(&root, &root_link).unwrap();
+        assert!(in_place_problem(&managed, &root_link, &home).unwrap().contains("Mirante's worktrees"));
+        // A link to a real checkout is fine, and the stored path is the real one.
+        let mine = d.path().join("mine");
+        std::os::unix::fs::symlink(&checkout, &mine).unwrap();
+        assert_eq!(in_place_checkout(&mine, &root, &home).unwrap().path, std::fs::canonicalize(&checkout).unwrap());
     }
 
     #[test]
