@@ -21,7 +21,11 @@ import {
   SUGGEST_MAX,
   resolveRepo,
   suggest,
+  suggestPlace,
+  baseChoices,
 } from "./dispatch";
+import { setLang } from "./i18n";
+import type { RepoState } from "./protocol";
 
 const known = [
   { name: "shop", path: "/a/shop" },
@@ -368,5 +372,63 @@ describe("fan-out from the one-line syntax", () => {
     expect(bulletsOf("no bullets at all")).toBeNull();
     expect(childGoal("Login page:", "add tests")).toBe("add tests\n\nPart of: Login page:");
     expect(childGoal("", "add tests")).toBe("add tests");
+  });
+});
+
+describe("where a task runs (suggestPlace)", () => {
+  const st = (over: Partial<RepoState> = {}): RepoState => ({
+    branch: "main",
+    default_branch: "main",
+    detached: false,
+    changed: 0,
+    untracked: 0,
+    ...over,
+  });
+
+  it("suggestPlace_clean_default_branch_is_a_new_worktree", () => {
+    expect(suggestPlace(st())).toEqual({ place: "worktree", reason: null, locked: null });
+    expect(suggestPlace(null)).toEqual({ place: "worktree", reason: null, locked: null });
+  });
+
+  it("suggestPlace_work_in_progress_is_in_place_with_the_reason", () => {
+    const s = suggestPlace(st({ branch: "feature/checkout", changed: 380, untracked: 12 }));
+    expect(s).toEqual({ place: "in_place", reason: "on feature/checkout with 392 uncommitted files", locked: null });
+    expect(suggestPlace(st({ changed: 1 })).reason).toBe("with 1 uncommitted file");
+    expect(suggestPlace(st({ branch: "feature/x" })).reason).toBe("on feature/x");
+    expect(suggestPlace(st({ untracked: 3 })).place).toBe("in_place");
+  });
+
+  it("suggestPlace_forces_a_worktree_for_a_folder_detached_or_held_checkout", () => {
+    expect(suggestPlace(st({ changed: 5 }), { group: true })).toEqual({
+      place: "worktree",
+      reason: null,
+      locked: "A task across a folder's repos always gets new worktrees.",
+    });
+    expect(suggestPlace(st({ branch: null, detached: true, changed: 5 })).locked).toBe("The checkout is on a detached HEAD: check out a branch to work in place.");
+    expect(suggestPlace(st({ changed: 5, in_place_task: "t9" }), { holder: "Fix the cart" })).toEqual({
+      place: "worktree",
+      reason: null,
+      locked: "“Fix the cart” already works in place in this checkout.",
+    });
+    expect(suggestPlace(st({ in_place_task: "t9" })).locked).toBe("“t9” already works in place in this checkout.");
+    expect(suggestPlace(st({ changed: 5 }), { fanout: true }).locked).toBe("A fan-out gives each agent its own worktree.");
+    expect(suggestPlace(st({ changed: 5 }), { named: true }).locked).toBe("The @ line names a branch: the task gets a new worktree on it.");
+  });
+
+  it("suggestPlace_speaks_portuguese", () => {
+    setLang("pt");
+    try {
+      expect(suggestPlace(st({ branch: "feature/checkout", changed: 380 })).reason).toBe("em feature/checkout com 380 arquivos não commitados");
+    } finally {
+      setLang("en");
+    }
+  });
+
+  it("baseChoices: the current branch first, then the default; HEAD when detached or unknown", () => {
+    expect(baseChoices(st({ branch: "feature/checkout" }))).toEqual(["feature/checkout", "main"]);
+    expect(baseChoices(st())).toEqual(["main"]);
+    expect(baseChoices(st({ branch: null, detached: true }))).toEqual(["HEAD", "main"]);
+    expect(baseChoices(st({ default_branch: null }))).toEqual(["main"]);
+    expect(baseChoices(null)).toEqual(["HEAD"]);
   });
 });

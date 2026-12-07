@@ -6,8 +6,8 @@
 // counts as project/branch only when the part before the "/" is a known project; anything
 // else is the goal's own text.
 import { foldChar } from "./dna";
-import { t } from "./i18n";
-import type { AgentKind } from "./protocol";
+import { t, tn } from "./i18n";
+import type { AgentKind, Place, RepoState } from "./protocol";
 
 export interface Dispatch {
   agent: AgentKind;
@@ -418,3 +418,48 @@ export const AGENT_OPTIONS: AgentOption[] = [
     },
   },
 ];
+
+/** Where a new single-repo task runs, as the composer suggests it: `place`, the `reason` for
+ * an in-place suggestion (shown beside the chip), and `locked`: why working in place is not
+ * offered (a folder or fan-out target, a detached HEAD, a checkout another task holds). */
+export interface PlaceSuggestion {
+  place: Place;
+  reason: string | null;
+  locked: string | null;
+}
+
+/** In place when the checkout looks like work in progress: on a branch other than its
+ * default, or with uncommitted (changed or untracked) files. `holder`: the title of the task
+ * named by `in_place_task`, when known. */
+export function suggestPlace(
+  state: RepoState | null,
+  opts: { group?: boolean; fanout?: boolean; named?: boolean; holder?: string | null } = {},
+): PlaceSuggestion {
+  const lock = (locked: string): PlaceSuggestion => ({ place: "worktree", reason: null, locked });
+  if (opts.group) return lock(t("place.lockedGroup"));
+  if (opts.fanout) return lock(t("place.lockedFanout"));
+  if (opts.named) return lock(t("place.lockedNamed"));
+  if (!state) return { place: "worktree", reason: null, locked: null };
+  if (state.detached || !state.branch) return lock(t("place.lockedDetached"));
+  if (state.in_place_task) return lock(t("place.lockedHeld", { task: opts.holder || state.in_place_task }));
+  const dirty = state.changed + state.untracked;
+  const other = !!state.default_branch && state.branch !== state.default_branch;
+  const branch = state.branch;
+  const reason =
+    dirty > 0 && other
+      ? tn(dirty, "place.reasonBothOne", "place.reasonBoth", { branch })
+      : dirty > 0
+        ? tn(dirty, "place.reasonDirtyOne", "place.reasonDirty")
+        : other
+          ? t("place.reasonBranch", { branch })
+          : null;
+  return { place: reason ? "in_place" : "worktree", reason, locked: null };
+}
+
+/** The bases a new worktree may start from: the checkout's current branch (the default, sent
+ * by name), then its default branch. "HEAD" stands in for a detached or unknown checkout. */
+export function baseChoices(state: RepoState | null): string[] {
+  const first = state?.branch || "HEAD";
+  const def = state?.default_branch;
+  return def && def !== first ? [first, def] : [first];
+}

@@ -8,8 +8,10 @@ import { AGENT_KEY } from "./DispatchComposer";
 import { ev, task } from "../test/fixtures";
 import { makeEnv, renderWith, rpcError } from "../test/env";
 
-/** Calls other than the rail's repo-memory, skills and helper-program (device.tools) reads. */
-const sent = (h: ReturnType<typeof makeEnv>) => h.calls.filter(([m]) => !m.startsWith("dna.") && !m.startsWith("skill.") && m !== "device.tools");
+/** Calls other than the rail's repo-memory, skills and helper-program (device.tools) reads,
+ * and the composer's checkout-state read (repo.state). */
+const sent = (h: ReturnType<typeof makeEnv>) =>
+  h.calls.filter(([m]) => !m.startsWith("dna.") && !m.startsWith("skill.") && m !== "device.tools" && m !== "repo.state");
 import { projects } from "../store/select";
 import { Home } from "./Home";
 
@@ -1324,5 +1326,76 @@ describe("Home: attachments on a goal", () => {
     await waitFor(() => expect(sent(h).map((c) => c[0])).toContain("session.start"));
     expect(sent(h).find(([m]) => m === "session.start")?.[1]).toEqual({ task: "new", prompt: "fix", attachments: ["ok"] });
     expect(await screen.findByText(/Not attached to mirante\/fix: Could not attach bad: not a regular file/)).toBeInTheDocument();
+  });
+});
+
+describe("where a dispatched task runs", () => {
+  const wip = { branch: "feature/checkout", default_branch: "main", detached: false, changed: 380, untracked: 12 };
+  const where = () => screen.getByRole("group", { name: "Where" });
+
+  it("a checkout with work in progress suggests working in place, says why, and sends place without a branch", async () => {
+    const h = setup({ "repo.state": wip, "task.create": task("new"), "session.start": { boot: "booting" } });
+    await userEvent.type(screen.getByLabelText("Goal"), "keep going");
+    await waitFor(() => expect(within(where()).getByRole("button", { name: "Work in place" })).toHaveAttribute("aria-pressed", "true"));
+    expect(where()).toHaveTextContent("Suggested: on feature/checkout with 392 uncommitted files");
+    expect(within(where()).getByRole("button", { name: "Work in place" })).toHaveAccessibleDescription(
+      "Suggested: on feature/checkout with 392 uncommitted files",
+    );
+    // The branch shown is the checkout's own; no auto-named branch.
+    expect(screen.queryByText("mirante/keep-going")).toBeNull();
+    expect(h.calls).toContainEqual(["repo.state", { repo: "/repos/shop" }]);
+    await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() => expect(sent(h)[0]?.[1]).toEqual({ repo: "/repos/shop", agent: "claude", branch: "", goal: "keep going", place: "in_place" }));
+  });
+
+  it("a new worktree starts from the base picked: the current branch by name, or the default", async () => {
+    const h = setup({ "repo.state": wip, "task.create": task("new"), "session.start": { boot: "booting" } });
+    await userEvent.type(screen.getByLabelText("Goal"), "try a fix");
+    await waitFor(() => expect(within(where()).getByRole("button", { name: "Work in place" })).toHaveAttribute("aria-pressed", "true"));
+    await userEvent.click(within(where()).getByRole("button", { name: "New worktree" }));
+    const base = within(where()).getByRole("combobox", { name: "Base branch" });
+    expect(within(base).getAllByRole("option").map((o) => o.textContent)).toEqual(["feature/checkout", "main"]);
+    expect(base).toHaveValue("feature/checkout");
+    await userEvent.selectOptions(base, "main");
+    await userEvent.click(screen.getByLabelText("Goal"));
+    await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() =>
+      expect(sent(h)[0]?.[1]).toEqual({ repo: "/repos/shop", agent: "claude", branch: "mirante/try-a-fix", goal: "try a fix", base: "main" }),
+    );
+  });
+
+  it("a checkout another task holds is a new worktree, and the holder is named", async () => {
+    setup({ "repo.state": { ...wip, in_place_task: "a" } }, [task("a", { title: "Fix the cart", placement: "in_place" })]);
+    await userEvent.type(screen.getByLabelText("Goal"), "more");
+    await waitFor(() => expect(where()).toHaveTextContent("“Fix the cart” already works in place in this checkout."));
+    expect(within(where()).getByRole("button", { name: "Work in place" })).toBeDisabled();
+    expect(within(where()).getByRole("button", { name: "New worktree" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("a detached checkout cannot work in place; with no state the default stays a worktree from HEAD", async () => {
+    const h = setup({ "repo.state": { ...wip, branch: null, detached: true }, "task.create": task("new"), "session.start": { boot: "booting" } });
+    await userEvent.type(screen.getByLabelText("Goal"), "x");
+    await waitFor(() => expect(within(where()).getByRole("button", { name: "Work in place" })).toBeDisabled());
+    expect(where()).toHaveTextContent("detached HEAD");
+    await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() => expect(sent(h)[0]?.[1]).toMatchObject({ base: "HEAD", branch: "mirante/x" }));
+    expect(sent(h)[0]?.[1]).not.toHaveProperty("place");
+  });
+
+  it("a reply for a repo no longer targeted is dropped", async () => {
+    let release: (v: unknown) => void = () => {};
+    const slow = new Promise((r) => (release = r));
+    const h = makeEnv({ "repo.state": (p: Record<string, unknown>) => (p.repo === "/repos/shop" ? slow : { ...wip, changed: 0, untracked: 0, branch: "main" }) });
+    h.load([]);
+    h.env.storage.setItem(REPOS_KEY, JSON.stringify(["/repos/shop", "/repos/api"]));
+    renderWith(h.env, <Harness env={h.env} registry={["/repos/shop", "/repos/api"]} />);
+    await userEvent.type(screen.getByLabelText("Goal"), "x");
+    await waitFor(() => expect(h.calls.some(([m, p]) => m === "repo.state" && p.repo === "/repos/shop")).toBe(true));
+    await userEvent.click(repoChip());
+    await userEvent.click(within(screen.getByRole("listbox", { name: "Projects" })).getByRole("option", { name: /api/ }));
+    await waitFor(() => expect(h.calls.some(([m, p]) => m === "repo.state" && p.repo === "/repos/api")).toBe(true));
+    await act(async () => release(wip));
+    expect(within(where()).getByRole("button", { name: "New worktree" })).toHaveAttribute("aria-pressed", "true");
+    expect(where()).not.toHaveTextContent("Suggested");
   });
 });

@@ -233,8 +233,8 @@ kbd { background: var(--panel-3); border-radius: var(--r-sm); padding: 0 4px; co
 .btn-ghost:hover:not(:disabled) { background: var(--panel-3); color: var(--text); }
 /* Fields: Vibely's input, a 1px --field-line border on the card surface; the label sits above
    or beside the field, never floating inside it. Focused, the border takes the focus colour. */
-.rail-filter, .add-repo input, .popover-search, .brain-bar input, .tasklist-tools input, .dna-input, .rules-pick select, .dispatch-row select, .pause-setting select, .queue-edit textarea, .child-steer input, .spawn-edit textarea, .thread-notes textarea, .thread-dialog textarea, .thread-dialog input:not([type="radio"]):not([type="checkbox"]), .thread-dialog select, .editor-select, .token input { border: 1px solid var(--field-line); border-radius: var(--r); background: var(--panel-2); color: var(--text); }
-.rail-filter:focus, .add-repo input:focus, .popover-search:focus, .brain-bar input:focus, .tasklist-tools input:focus, .dna-input:focus, .rules-pick select:focus, .dispatch-row select:focus, .pause-setting select:focus, .queue-edit textarea:focus, .child-steer input:focus, .spawn-edit textarea:focus, .thread-notes textarea:focus, .thread-dialog textarea:focus, .thread-dialog input:not([type="radio"]):not([type="checkbox"]):focus, .thread-dialog select:focus, .editor-select:focus, .token input:focus { border-color: var(--focus); }
+.rail-filter, .add-repo input, .popover-search, .brain-bar input, .tasklist-tools input, .dna-input, .rules-pick select, .dispatch-row select, .pause-setting select, .queue-edit textarea, .child-steer input, .spawn-edit textarea, .thread-notes textarea, .thread-dialog textarea, .thread-dialog input:not([type="radio"]):not([type="checkbox"]), .thread-dialog select, .editor-select, .token input, .place-base { border: 1px solid var(--field-line); border-radius: var(--r); background: var(--panel-2); color: var(--text); }
+.rail-filter:focus, .add-repo input:focus, .popover-search:focus, .brain-bar input:focus, .tasklist-tools input:focus, .dna-input:focus, .rules-pick select:focus, .dispatch-row select:focus, .pause-setting select:focus, .queue-edit textarea:focus, .child-steer input:focus, .spawn-edit textarea:focus, .thread-notes textarea:focus, .thread-dialog textarea:focus, .thread-dialog input:not([type="radio"]):not([type="checkbox"]):focus, .thread-dialog select:focus, .editor-select:focus, .token input:focus, .place-base:focus { border-color: var(--focus); }
 .link { background: none; border: none; padding: 0; color: var(--text); font-weight: 600; cursor: pointer; text-align: left; overflow-wrap: anywhere; }
 .link:hover { text-decoration: underline; text-underline-offset: 2px; }
 
@@ -383,6 +383,12 @@ kbd { background: var(--panel-3); border-radius: var(--r-sm); padding: 0 4px; co
 .seg { display: inline-flex; gap: 2px; }
 .seg .btn { background: none; box-shadow: none; color: var(--muted); }
 .seg .btn[aria-pressed="true"] { background: var(--panel-3); color: var(--text); font-weight: 600; }
+/* "Where" a new task runs, under the goal: a quiet segmented chip and why it is suggested. */
+.place-row { gap: var(--s1); padding: 0 var(--s1); }
+.place-label { font-family: var(--sans); color: var(--faint); padding-right: 2px; }
+.place-row .seg .token[aria-pressed="true"] { background: var(--panel-3); color: var(--text); font-weight: 600; }
+.place-base { font: inherit; border-radius: var(--r-sm); padding: 0 4px; height: 20px; }
+.place-note { font-family: var(--sans); color: var(--muted); overflow-wrap: anywhere; }
 .composer.dispatch { position: relative; }
 /* Suggestion lists open upward: the dispatch form sits at the bottom of the feed. */
 .suggest { position: absolute; bottom: 100%; left: 0; z-index: 10; min-width: 240px; max-height: 240px; overflow: auto; list-style: none; margin: 0 0 4px; padding: 4px; background: var(--panel-2); border-radius: var(--r-lg); box-shadow: var(--shadow); }

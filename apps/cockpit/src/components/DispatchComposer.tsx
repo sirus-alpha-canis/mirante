@@ -18,6 +18,7 @@ import { DaemonError } from "../lib/daemon";
 import {
   AGENT_OPTIONS,
   applySuggestion,
+  baseChoices,
   branchFromGoal,
   branchProblem,
   bulletsOf,
@@ -35,6 +36,7 @@ import {
   parseDispatch,
   suggest,
   suggestedRepos,
+  suggestPlace,
   type SuggestionItem,
   withContext,
 } from "../lib/dispatch";
@@ -44,6 +46,8 @@ import {
   type GroupKind,
   M,
   type NoteSummary,
+  type Place,
+  type RepoState,
   RpcCode,
   type SkillSummary,
   type StartResult,
@@ -140,7 +144,7 @@ export function saveAgent(store: KV, agent: AgentKind): void {
 }
 
 /** What `task.create` gets: one repo, or a folder (`repo`) and the repos in it (`repos`). */
-type Target = { repo: string; repos?: string[]; agent: AgentKind; branch: string; goal: string };
+type Target = { repo: string; repos?: string[]; agent: AgentKind; branch: string; goal: string; base?: string; place?: Place };
 
 /** The branch prefixes fan-out groups already use (a new group's prefix moves past them). */
 function groupBranches(s: State): string[] {
@@ -422,6 +426,48 @@ export function DispatchComposer(props: {
   const fanAgents = line?.fanout?.agents;
   const bullets = useMemo(() => (fanAgents ? null : bulletsOf(goalText)), [fanAgents, goalText]);
 
+  // Where a single-repo task runs: a new worktree from a base, or the checkout in place. The
+  // checkout's state (`repo.state`) is fetched when the target repo changes (debounced; a
+  // reply for a repo no longer targeted is dropped).
+  const [stateOf, setStateOf] = useState<{ repo: string; state: RepoState | null } | null>(null);
+  const [stateTick, setStateTick] = useState(0);
+  const stateSeq = useRef(0);
+  useEffect(() => {
+    const seq = ++stateSeq.current;
+    if (!targetRepo) return;
+    const timer = setTimeout(() => {
+      const keep = (state: RepoState | null) => {
+        if (seq === stateSeq.current) setStateOf({ repo: targetRepo, state });
+      };
+      rpc<RepoState>(M.repoState, { repo: targetRepo }).then(
+        (st) => keep(st && typeof st === "object" ? st : null),
+        () => keep(null),
+      );
+    }, STATE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [rpc, targetRepo, stateTick]);
+  const repoState = targetRepo && stateOf?.repo === targetRepo ? stateOf.state : null;
+  const holderId = repoState?.in_place_task ?? null;
+  const holder = useSelect(useCallback((s: State) => (holderId ? (s.tasks[holderId]?.title ?? null) : null), [holderId]));
+  const [placeChoice, setPlaceChoice] = useState<{ repo: string; place?: Place; base?: string } | null>(null);
+  const choice = placeChoice && placeChoice.repo === targetRepo ? placeChoice : null;
+  const suggestion = suggestPlace(repoState, { group: !!targetGroup, fanout: !!fanAgents, named: !!lineBranch, holder });
+  const place: Place = suggestion.locked ? "worktree" : (choice?.place ?? suggestion.place);
+  const bases = baseChoices(repoState);
+  const base = choice?.base && bases.includes(choice.base) ? choice.base : bases[0];
+  const choose = (next: { place?: Place; base?: string }) =>
+    targetRepo && setPlaceChoice((c) => ({ ...(c && c.repo === targetRepo ? c : {}), repo: targetRepo, ...next }));
+  /** A single-repo target as `task.create` gets it: in place (no branch, no base), or a new
+   * worktree from the base picked here (sent by name; an explicit pick always, the default
+   * only with an auto-named branch, so an edited branch that exists is still checked out). */
+  const placed = (target: Target, renames: boolean, fan: boolean): { target: Target; renames: boolean } => {
+    if (target.repo !== targetRepo || targetGroup) return { target, renames };
+    if (place === "in_place" && !fan) return { target: { repo: target.repo, agent: target.agent, branch: "", goal: target.goal, place: "in_place" }, renames: false };
+    const picked = choice?.base !== undefined;
+    if (base === "HEAD" || (!picked && !renames)) return { target, renames };
+    return { target: { ...target, base }, renames };
+  };
+
   // "+ contexto": what is attached to this goal (cleared with it once dispatched).
   const refs = form.refs;
   const attach = (r: ContextRef) => setForm((f) => (f.refs.some((x) => contextKey(x) === contextKey(r)) ? f : { ...f, refs: [...f.refs, r] }));
@@ -436,7 +482,7 @@ export function DispatchComposer(props: {
     for (let n = 0; ; n++) {
       try {
         // A base makes the daemon refuse an existing branch instead of checking it out.
-        return { v: await rpc<TaskView>(M.taskCreate, { ...target, branch: b, base: "HEAD" }), branch: b };
+        return { v: await rpc<TaskView>(M.taskCreate, { ...target, branch: b, base: target.base ?? "HEAD" }), branch: b };
       } catch (e) {
         if (n >= MAX_RENAMES || !branchExists(e)) throw e;
         tried.add(b);
@@ -502,13 +548,13 @@ export function DispatchComposer(props: {
       }
       // No branch on the line: the one shown (named from the goal, or edited in the hint).
       let b = p.value.branch;
-      if (b === "") {
+      if (b === "" && !(place === "in_place" && r.path === targetRepo && !fan)) {
         renames = edited === null;
         b = edited ?? nextFreeBranch(branchFromGoal(p.value.goal), takenIn([r.path]));
         const bad = branchProblem(b);
         if (bad) return setError(bad);
       }
-      target = { repo: r.path, agent: p.value.agent, branch: b, goal: withContext(p.value.goal, sentRefs) };
+      ({ target, renames } = placed({ repo: r.path, agent: p.value.agent, branch: b, goal: withContext(p.value.goal, sentRefs) }, renames, fan || !!compare));
     } else if (formGroup) {
       const goal = sent.trim();
       if (!goal) return setError(t("dispatch.noGoal"));
@@ -528,15 +574,14 @@ export function DispatchComposer(props: {
         repoChip.current?.focus();
         return setError(t("dispatch.pickRepo"));
       }
-      const bad = branchProblem(branch);
+      const bad = place === "in_place" && !fan ? null : branchProblem(branch);
       if (bad) return setError(bad);
       const other = foreignRepo(sentRefs, repo);
       if (other) {
         const from = repoLabel(other);
         return setError(t("dispatch.foreignRefs", { from, to: repoLabel(repo) }));
       }
-      target = { repo, agent: props.agent, branch, goal: withContext(goal, sentRefs) };
-      renames = edited === null;
+      ({ target, renames } = placed({ repo, agent: props.agent, branch, goal: withContext(goal, sentRefs) }, edited === null, fan));
     }
     await route(target, renames);
   };
@@ -624,6 +669,7 @@ export function DispatchComposer(props: {
     try {
       const { v, branch: made } = await create(target, renames);
       cockpit.dispatch({ type: "task", view: v });
+      if (target.place === "in_place") setStateTick((n) => n + 1);
       if (v.origin) setOriginNote(originText(made, v.origin));
       // Clear only what was dispatched: text typed meanwhile is the user's next message.
       if (latest.current === sent) {
@@ -752,6 +798,15 @@ export function DispatchComposer(props: {
         </button>
       </span>
     );
+  const shownBranch =
+    place === "in_place" && repoState?.branch ? (
+      <span className="token token-static">
+        <span aria-hidden="true">⎇</span> <code>{repoState.branch}</code>
+      </span>
+    ) : (
+      branchChip
+    );
+  const showPlace = !!targetRepo && !targetGroup && (power ? !!line : hasGoal);
   const sendable = !busy && hasGoal && live && !att.uploading;
   return (
     <form
@@ -855,7 +910,7 @@ export function DispatchComposer(props: {
                 <span className="sep" aria-hidden="true">
                   ·
                 </span>{" "}
-                {branchChip}
+                {shownBranch}
               </span>
             ) : null
           ) : !hasGoal ? null : (
@@ -863,7 +918,7 @@ export function DispatchComposer(props: {
               <span className="sep" aria-hidden="true">
                 ·
               </span>
-              {branchChip}
+              {shownBranch}
             </>
           )}
         </span>
@@ -884,6 +939,17 @@ export function DispatchComposer(props: {
           {hints.send}
         </span>
       </div>
+      {showPlace && (
+        <PlaceChip
+          place={place}
+          base={base}
+          bases={bases}
+          reason={suggestion.reason}
+          locked={suggestion.locked}
+          onPlace={(p) => choose({ place: p })}
+          onBase={(b) => choose({ base: b })}
+        />
+      )}
       {targetGroup && (
         <RepoScope
           group={targetGroup}
@@ -903,6 +969,63 @@ export function DispatchComposer(props: {
         </p>
       )}
     </form>
+  );
+}
+
+/** How long the target repo must stay put before its state is fetched. */
+const STATE_DEBOUNCE_MS = 150;
+
+/** "Where": a new worktree from [base ▾], or work in place, with why one is suggested (or
+ * why in place is not offered). */
+function PlaceChip(props: {
+  place: Place;
+  base: string;
+  bases: string[];
+  reason: string | null;
+  locked: string | null;
+  onPlace(p: Place): void;
+  onBase(b: string): void;
+}) {
+  const t = useT();
+  const noteId = useId();
+  const note = props.locked ?? (props.reason ? t("place.suggested", { reason: props.reason }) : null);
+  return (
+    <div className="composer-tokens place-row" role="group" aria-label={t("place.where")} title={t("place.whereHelp")}>
+      <span className="place-label">{t("place.where")}</span>
+      <span className="seg">
+        <button type="button" className="token" aria-pressed={props.place === "worktree"} onClick={() => props.onPlace("worktree")}>
+          {t("place.worktree")}
+        </button>
+        {props.place === "worktree" && (
+          <span className="token token-static">
+            {t("place.from")}{" "}
+            <select className="place-base" aria-label={t("place.base")} value={props.base} onChange={(e) => props.onBase(e.target.value)}>
+              {props.bases.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
+          </span>
+        )}
+        <button
+          type="button"
+          className="token"
+          aria-pressed={props.place === "in_place"}
+          disabled={!!props.locked}
+          aria-describedby={note ? noteId : undefined}
+          title={props.locked ?? t("place.inPlaceTitle")}
+          onClick={() => props.onPlace("in_place")}
+        >
+          {t("place.inPlace")}
+        </button>
+      </span>
+      {note && (
+        <span id={noteId} className="place-note">
+          {note}
+        </span>
+      )}
+    </div>
   );
 }
 

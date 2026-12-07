@@ -126,10 +126,11 @@ The cockpit preselects in place when the checkout looks like work in progress.
 ### Batch B: cockpit
 - [x] B1 `lib/protocol.ts`: `repoState`, `place`, `scope`; `security.test.ts`.
   - *As built:* `TaskView` gains `placement`, `base_ref`, `start_head`, `checkout_moved`; new `Placement`/`Place`, `DiffScope`, `RepoState` and `CheckoutMoved` (the event payload). `M.repoState` and its allowlist pin were already there from A10, so `security.test.ts` needed no change (its loop checks every `M` method against the bridge's `ALLOWED`).
-- [ ] B2 `DispatchComposer.tsx`: a "Where" chip (New worktree from [base ▾] / Work in place).
+- [x] B2 `DispatchComposer.tsx`: a "Where" chip (New worktree from [base ▾] / Work in place).
   - The smart default comes from `lib/dispatch.ts` `suggestPlace(state)`, with the reason ("on feature/checkout with 380 uncommitted files").
   - It is forced to a worktree for a group target, or when another task already holds the checkout (named).
   - Tests: `suggestPlace_*`, and the reason renders.
+  - *As built:* `suggestPlace(state, {group, fanout, named, holder}) -> {place, reason, locked}`; the reason counts changed + untracked ("on feature/checkout with 392 uncommitted files" for the fake daemon's 380 + 12). In place is also locked for a detached HEAD, an @-line fan-out ("@claude @codex") and an @ line that names a branch. `baseChoices(state)`: **no branch-listing RPC exists**, so the base dropdown offers the current branch (default, by name) and the default branch; "HEAD" when detached or unknown. The composer fetches `repo.state` 150 ms after the target repo settles, drops replies for a repo no longer targeted, and refetches after an in-place dispatch. Sent: in place `{repo, agent, branch: "", goal, place: "in_place"}`; a worktree sends `base` = the picked base (always when picked by hand; the default only with an auto-named branch, so an edited existing branch is still checked out). "Fan out to N" (bullets) always makes worktrees. The chip shows only for a single-repo target once there is a goal. Tests: `suggestPlace_*`, `baseChoices` (dispatch.test.ts); five composer tests in Home.test.tsx (`sent` there now skips `repo.state`).
 - [ ] B3 Detail:
   - an "in place · ~/src/web-shop" badge and the `checkout_moved` banner;
   - DiffTab: an Uncommitted / Since task start toggle;
