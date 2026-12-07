@@ -32,8 +32,8 @@ use std::sync::Arc;
 
 use mirante_core::agent_bin::{self, child_path, Agent, Lookup};
 use mirante_core::claude_launch::{
-    launch_spec, mcp_json, memory_allow, orchestrator_allow, read_only_rules, settings_json, AlwaysOn, LaunchInput,
-    McpServers, AGENT_ENV, TASK_ENV,
+    in_place_deny, launch_spec, mcp_json, memory_allow, orchestrator_allow, read_only_rules, settings_json, AlwaysOn,
+    LaunchInput, McpServers, AGENT_ENV, TASK_ENV,
 };
 use mirante_core::model::AgentKind;
 use mirante_ipc::paths::HOME_ENV;
@@ -140,8 +140,12 @@ pub fn write_claude_config(req: &SpawnRequest, hook: &Path) -> std::io::Result<(
     // A workspace task reads its folder's other repositories of its tenant without asking,
     // one rule each, their credential files denied (writes outside the workspace still ask:
     // Claude runs in manual mode).
-    let (read, deny) = read_only_rules(&req.read_only);
+    let (read, mut deny) = read_only_rules(&req.read_only);
     allow.extend(read);
+    // In place: the person's checkout's Mirante memory is never written by Claude.
+    if req.task.placement == mirante_core::model::Placement::InPlace {
+        deny.extend(in_place_deny(Path::new(&req.task.worktree_path)));
+    }
     // The person's attachments for this task (made now, so a file attached mid-session is
     // covered): read without asking. Only that folder, never the rest of Mirante's home.
     std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
@@ -694,6 +698,30 @@ mod tests {
         assert!(deny.contains(&serde_json::json!("Read(//Users/p/work/docs/**/.env)")), "{deny:?}");
         assert!(deny.contains(&serde_json::json!("Read(//Users/p/work/docs/**/.git/**)")), "{deny:?}");
         assert!(!s.to_string().contains("Read(//**)"));
+    }
+
+    /// In place, the settings deny writes to the checkout's `.mirante/` (a worktree task
+    /// gets no such rule).
+    #[test]
+    fn in_place_settings_deny_mirante_memory_writes() {
+        let d = TestDir::new();
+        let mut req = request(None);
+        req.paths = Paths::new(&d.path().join("home"));
+        let read = |req: &SpawnRequest| -> serde_json::Value {
+            let (settings, _) = write_claude_config(req, Path::new("/opt/m/mirante-hook")).unwrap();
+            serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap()
+        };
+        assert!(read(&req)["permissions"].get("deny").is_none());
+        req.task.placement = mirante_core::model::Placement::InPlace;
+        req.task.worktree_path = "/Users/p/src/web-shop".into();
+        req.task.repo_path = "/Users/p/src/web-shop".into();
+        assert_eq!(
+            read(&req)["permissions"]["deny"],
+            serde_json::json!([
+                "Edit(//Users/p/src/web-shop/.mirante/**)",
+                "Write(//Users/p/src/web-shop/.mirante/**)"
+            ])
+        );
     }
 
     #[test]

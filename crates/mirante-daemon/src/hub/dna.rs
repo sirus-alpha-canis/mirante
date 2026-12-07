@@ -1376,6 +1376,29 @@ pub(crate) mod tests {
         assert!(matches!(k.hub.dna_enable(&k.repo_ref(), &orphan.caller()), Err(HubError::Forbidden(_))));
     }
 
+    /// In place, the person's own terminal works in the same folder as the agent: with no
+    /// agent marker, outside the agent's tree and tty, it stays the person (there is no cwd
+    /// fallback for a checkout outside Mirante's worktrees).
+    #[test]
+    fn person_terminal_in_in_place_checkout_is_person() {
+        let k = Kit::new();
+        let t = k.create_here(AgentKind::Claude).task;
+        assert_eq!(Path::new(&t.worktree_path), std::fs::canonicalize(&k.repo).unwrap());
+        let terminal = Peer::spawn(&[], &k.repo);
+        assert_eq!(k.hub.identify(&terminal.caller()), Identity::Person);
+        k.hub.dna_enable(&k.repo_ref(), &terminal.caller()).unwrap();
+    }
+
+    /// An in-place agent in the person's checkout is still the agent, by its env marker.
+    #[test]
+    fn in_place_agent_is_agent_by_marker() {
+        let k = Kit::new();
+        let t = k.create_here(AgentKind::Claude).task;
+        let agent = Peer::spawn(&[(AGENT_ENV, &t.id)], &k.repo);
+        assert_eq!(k.hub.identify(&agent.caller()), Identity::Agent { task: Some(t.id.clone()) });
+        forbidden_with(k.hub.dna_enable(&k.repo_ref(), &agent.caller()), "Mirante-launched agents are refused");
+    }
+
     #[test]
     fn an_agent_that_left_its_process_tree_is_known_by_its_env_marker() {
         let k = Kit::new();

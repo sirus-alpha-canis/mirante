@@ -109,10 +109,11 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - `person_process_in_checkout_is_not_an_orphan`
   - `in_place_agent_orphan_found_by_marker`
   - *As built:* an `Archiving` in-place task found at recovery is only marked `Archived` and its session dir removed (before, `git worktree remove` on a main checkout failed and the task went back to `Active`). `find_orphans(root, in_place_ids)`: still ppid 1 + same uid + cwd/argv under the root, plus a process whose `MIRANTE_TASK` (`AGENT_ENV`) names an in-place task; a cwd in the checkout never counts on its own. `doctor` and `kill_orphan` pass every in-place task id, archived ones included. The tests use a leashed copy of the test binary (its environment is readable on macOS, and unlike the proctree sleeper it outlives its parent).
-- [ ] A8 `hub/dna.rs` and `claude_launch.rs`. Tests:
+- [x] A8 `hub/dna.rs` and `claude_launch.rs`. Tests:
   - `person_terminal_in_in_place_checkout_is_person`
   - `in_place_agent_is_agent_by_marker`
   - `in_place_denies_mirante_memory_writes`
+  - *As built:* `identify` needed no change: its cwd fallback already covers only Mirante's worktree root, so the two identity tests pin that (a terminal in the checkout is Person and may `dna_enable`; a marked agent there is `Agent { task }` and refused). `claude_launch::in_place_deny(checkout)` = `Edit(//<checkout>/.mirante/**)` + `Write(//<checkout>/.mirante/**)` (none for a path a rule cannot spell, via the `rule_path` check `read_only_rules` now shares); `write_claude_config` adds them for an in-place task. Extra test: `in_place_settings_deny_mirante_memory_writes` (driver/real.rs).
 - [ ] A9 CLI:
   - `mirante new <repo> --here`, which conflicts with `--branch`, `--base`, `--repos` and `--trust`;
   - `mirante ls` shows "in place";

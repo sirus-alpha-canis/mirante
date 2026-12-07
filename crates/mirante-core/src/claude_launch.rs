@@ -258,19 +258,28 @@ const READ_ONLY_DENIED: [&str; 5] = ["**/.env", "**/.env.*", "**/*.pem", "**/*.k
 /// there asks. Returns `(allow, deny)`.
 pub fn read_only_rules(repos: &[PathBuf]) -> (Vec<String>, Vec<String>) {
     let (mut allow, mut deny) = (Vec::new(), Vec::new());
-    for dir in repos {
-        let Some(s) = dir.to_str() else {
-            continue;
-        };
-        let plain = s.starts_with('/') && !s.chars().any(|c| c.is_control() || "()*?[]{}!\\\"'#".contains(c));
-        let s = s.trim_end_matches('/');
-        if !plain || s.is_empty() {
-            continue;
-        }
+    for s in repos.iter().filter_map(|d| rule_path(d)) {
         allow.push(format!("Read(/{s}/**)"));
         deny.extend(READ_ONLY_DENIED.iter().map(|d| format!("Read(/{s}/{d})")));
     }
     (allow, deny)
+}
+
+/// `dir` as a permission rule may spell it (no trailing `/`), or `None` when it is not
+/// absolute, is the root, or holds a character the rule syntax gives a meaning to.
+fn rule_path(dir: &Path) -> Option<&str> {
+    let s = dir.to_str()?;
+    let plain = s.starts_with('/') && !s.chars().any(|c| c.is_control() || "()*?[]{}!\\\"'#".contains(c));
+    let s = s.trim_end_matches('/');
+    (plain && !s.is_empty()).then_some(s)
+}
+
+/// The deny rules of a task working in place in `checkout`: Claude never edits or writes
+/// the checkout's Mirante memory (`.mirante/**`; memory changes go through the reviewed
+/// proposals), whatever the person answers. None for a path a rule cannot spell (see
+/// [`read_only_rules`]); edits there still ask, as Claude runs in manual mode.
+pub fn in_place_deny(checkout: &Path) -> Vec<String> {
+    rule_path(checkout).map_or_else(Vec::new, |s| ["Edit", "Write"].map(|t| format!("{t}(/{s}/.mirante/**)")).to_vec())
 }
 
 /// The name of the per-session plugin Mirante generates for a task's on-demand skills;
@@ -656,6 +665,19 @@ mod tests {
         let s = settings_json("/h", &allow, &deny);
         assert_eq!(s["permissions"]["deny"].as_array().unwrap().len(), 10);
         assert!(settings_json("/h", &[], &[])["permissions"].get("deny").is_none());
+    }
+
+    /// In place, Claude may never write the checkout's Mirante memory (`.mirante/`): even
+    /// a person's "yes" to a prompt does not (a deny rule wins). Edits elsewhere still ask.
+    #[test]
+    fn in_place_denies_mirante_memory_writes() {
+        assert_eq!(
+            in_place_deny(Path::new("/Users/p/src/web-shop/")),
+            ["Edit(//Users/p/src/web-shop/.mirante/**)", "Write(//Users/p/src/web-shop/.mirante/**)"]
+        );
+        for bad in ["web-shop", "/a/(x)", "/a/*", "/a/b\nc", "/"] {
+            assert!(in_place_deny(Path::new(bad)).is_empty(), "{bad:?}");
+        }
     }
 
     #[test]
