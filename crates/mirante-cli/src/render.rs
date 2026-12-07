@@ -391,7 +391,7 @@ pub fn tasks_table(tasks: &[TaskView], color: bool) -> String {
         let queued = if v.queued > 0 { v.queued.to_string() } else { String::new() };
         let note = note(v);
         let mut title = if note.is_empty() { v.task.title.clone() } else { format!("{}  [{note}]", v.task.title) };
-        if let Some(r) = repos_cell(v) {
+        if let Some(r) = repos_cell(v).or_else(|| in_place_cell(v)) {
             title = format!("{title}  ({r})");
         }
         if let Some(kind) = child_kind_label(v) {
@@ -568,6 +568,20 @@ pub fn repos_cell(v: &TaskView) -> Option<String> {
     let group = v.task.group_path.as_deref().map(|g| g.rsplit('/').next().unwrap_or(g)).unwrap_or("");
     let names: Vec<&str> = v.repos.iter().map(|r| r.name.as_str()).collect();
     Some(line(&format!("{group}: {}", names.join(", ")), 200))
+}
+
+/// An in-place task's checkout, e.g. "in place · web-shop", and whether it left the task's
+/// branch; `None` for a task in its own worktree.
+pub fn in_place_cell(v: &TaskView) -> Option<String> {
+    if v.task.placement != mirante_core::model::Placement::InPlace {
+        return None;
+    }
+    let path = v.task.worktree_path.trim_end_matches('/');
+    let mut cell = format!("in place · {}", path.rsplit('/').next().unwrap_or(path));
+    if v.checkout_moved {
+        cell.push_str(" · checkout moved to another branch");
+    }
+    Some(line(&cell, 200))
 }
 
 pub fn task_detail(v: &TaskView, perms: &[PermissionRequest]) -> String {
@@ -999,6 +1013,19 @@ mod tests {
         assert!(lines[0].contains("MODE") && lines[1].contains("manual"));
         assert!(!t.contains('\x1b'));
         assert!(tasks_table(&[view(Status::Idle, 0, None)], true).contains("\x1b[32m"));
+    }
+
+    #[test]
+    fn an_in_place_row_says_so_and_names_a_moved_checkout() {
+        let mut v = view(Status::Idle, 0, None);
+        v.task.placement = mirante_core::model::Placement::InPlace;
+        v.task.worktree_path = "/Users/p/src/web-shop".into();
+        let t = tasks_table(&[v.clone()], false);
+        assert!(t.contains("Fix the login  (in place · web-shop)"), "{t}");
+        v.checkout_moved = true;
+        let t = tasks_table(&[v], false);
+        assert!(t.contains("(in place · web-shop · checkout moved to another branch)"), "{t}");
+        assert!(!tasks_table(&[view(Status::Idle, 0, None)], false).contains("in place"));
     }
 
     #[test]

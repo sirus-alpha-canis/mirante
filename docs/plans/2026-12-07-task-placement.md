@@ -114,11 +114,12 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - `in_place_agent_is_agent_by_marker`
   - `in_place_denies_mirante_memory_writes`
   - *As built:* `identify` needed no change: its cwd fallback already covers only Mirante's worktree root, so the two identity tests pin that (a terminal in the checkout is Person and may `dna_enable`; a marked agent there is `Agent { task }` and refused). `claude_launch::in_place_deny(checkout)` = `Edit(//<checkout>/.mirante/**)` + `Write(//<checkout>/.mirante/**)` (none for a path a rule cannot spell, via the `rule_path` check `read_only_rules` now shares); `write_claude_config` adds them for an in-place task. Extra test: `in_place_settings_deny_mirante_memory_writes` (driver/real.rs).
-- [ ] A9 CLI:
+- [x] A9 CLI:
   - `mirante new <repo> --here`, which conflicts with `--branch`, `--base`, `--repos` and `--trust`;
   - `mirante ls` shows "in place";
   - the `--base` default becomes the current branch name.
   - Test: `new_here_parses_and_conflicts`.
+  - *As built:* `Cmd::New.here`. `--here` is refused with `--branch`, `--base`, `--repos`, `--all`, `--group` and `--trust` ("never auto-approved"); it sends `place: in_place`, no branch, no base, and starts the session with trust never answered for the person. `mirante ls` adds "(in place · <folder>)" to the title, and "· checkout moved to another branch" when `checkout_moved` (`render::in_place_cell`; test `an_in_place_row_says_so_and_names_a_moved_checkout`). Without `--base` (and without `--repos`), a new worktree's base is the checkout's current branch by name (`worktree::current_branch`); a detached checkout leaves it to the daemon.
 - [ ] A10 bridge: `repo.state` and `place` reach the cockpit. Refuse `in_place` from remote devices, if a remote path exists. Pin it in `security.test.ts`.
 
 ### Batch B: cockpit

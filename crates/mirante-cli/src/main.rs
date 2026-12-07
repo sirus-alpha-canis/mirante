@@ -1076,7 +1076,7 @@ fn run(cmd: Cmd) -> Res {
                 v.members.len()
             );
         }
-        Cmd::New { repo, agent, branch, base, title, goal, trust, repos, group: Some(group) } => {
+        Cmd::New { repo, agent, branch, base, title, goal, trust, repos, group: Some(group), .. } => {
             let repo = std::fs::canonicalize(&repo).map_err(|e| format!("repo {repo}: {e}"))?;
             let picked = match &repos {
                 Some(pick) => picked_repos(&repo, pick)?,
@@ -1105,8 +1105,40 @@ fn run(cmd: Cmd) -> Res {
             )?;
             boot_flow(&mut c, r, trust)?;
         }
-        Cmd::New { repo, agent, branch, base, title, goal, trust, repos, group: None } => {
+        Cmd::New { repo, agent, title, goal, here: true, .. } => {
+            // `--here` parsed alone: no branch, base, repos, group or trust.
             let repo = std::fs::canonicalize(&repo).map_err(|e| format!("repo {repo}: {e}"))?;
+            let mut c = client(&paths)?;
+            let v: TaskView = c.call(
+                method::TASK_CREATE,
+                CreateTask {
+                    group: None,
+                    repos: Vec::new(),
+                    repo: repo.to_string_lossy().into_owned(),
+                    agent,
+                    branch: String::new(),
+                    base: None,
+                    goal: goal.clone(),
+                    title,
+                    place: mirante_ipc::types::Place::InPlace,
+                },
+            )?;
+            println!("created {} in place on {} ({})", render::short(&v.task.id), v.task.branch, v.task.worktree_path);
+            notice(&format!("starting {} in your checkout (it asks before what it may not do)…", agent.as_str()));
+            let r: StartResult = c.call(
+                method::SESSION_START,
+                StartSession { task: v.task.id.clone(), prompt: Some(goal), attachments: Vec::new() },
+            )?;
+            boot_flow(&mut c, r, false)?;
+        }
+        Cmd::New { repo, agent, branch, base, title, goal, trust, repos, group: None, .. } => {
+            let repo = std::fs::canonicalize(&repo).map_err(|e| format!("repo {repo}: {e}"))?;
+            // A new worktree starts from the checkout's current branch, sent by name (so the
+            // task records it); a detached checkout leaves it to the daemon.
+            let base = match (base, &repos) {
+                (None, None) => mirante_core::worktree::current_branch(&repo).ok(),
+                (base, _) => base,
+            };
             let picked = match &repos {
                 Some(pick) => picked_repos(&repo, pick)?,
                 None => Vec::new(),

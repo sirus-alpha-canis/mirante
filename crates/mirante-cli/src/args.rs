@@ -15,7 +15,12 @@ const COMMANDS: &[Help] = &[
         names: &["new"],
         text: "  new <repo> --agent claude|codex [--branch <name>] [--base <ref>] [--title <t>] [--trust] <goal...>
                          create a worktree + task and start the agent with <goal>; the branch
-                         defaults to mirante/<words-of-the-goal> (-2, -3… when taken)
+                         defaults to mirante/<words-of-the-goal> (-2, -3… when taken), the
+                         base to the checkout's current branch
+  new <repo> --here --agent claude|codex [--title <t>] <goal...>
+                         work in place: the agent runs in <repo> itself, on its current branch,
+                         with its uncommitted changes (one such task per checkout; never with
+                         --trust, --branch, --base, --repos or --group)
   new <folder> --repos <a,b,…> | --all --agent claude|codex [--branch <name>] <goal...>
                          one task across several repos of a folder: a worktree per repo named
                          (a folder name or path inside <folder>; --all: every repo in it), one
@@ -402,6 +407,8 @@ pub enum Cmd {
         repos: Option<RepoPick>,
         /// A child of this fan-out group (`--group`).
         group: Option<String>,
+        /// Work in place, in the checkout `repo` itself (`--here`).
+        here: bool,
     },
     /// One goal on several agents: a compare group and a child per agent.
     Fanout {
@@ -917,8 +924,9 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
             let p = split(
                 rest,
                 &["--agent", "--branch", "--base", "--title", "--repos", "--group"],
-                &["--trust", "--all"],
+                &["--trust", "--all", "--here"],
             )?;
+            let here = p.bools.iter().any(|b| b == "--here");
             let (repo, goal) = task_and_text(&p, "goal").map_err(|e| e.replace("<task>", "<repo>"))?;
             let agent = match p.values.get("--agent").map(String::as_str) {
                 Some("claude") => AgentKind::Claude,
@@ -926,6 +934,25 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
                 Some(other) => return Err(format!("unknown agent {other} (claude or codex)")),
                 None => return Err("missing --agent claude|codex".into()),
             };
+            if here {
+                // In place, the agent works in the person's own checkout: on its branch, from
+                // its state, alone, and nothing is approved for it.
+                for flag in ["--branch", "--base", "--repos", "--group"] {
+                    if p.values.contains_key(flag) {
+                        return Err(format!("--here and {flag}: in place runs on the checkout's own branch, alone"));
+                    }
+                }
+                if p.bools.iter().any(|b| b == "--all") {
+                    return Err("--here and --all: in place runs in one checkout".into());
+                }
+                if p.bools.iter().any(|b| b == "--trust") {
+                    return Err(
+                        "--here and --trust: an agent in your own checkout is never auto-approved (answer its \
+                         prompts yourself)"
+                            .into(),
+                    );
+                }
+            }
             let branch = p.values.get("--branch").cloned();
             let repos = repo_pick(&p)?;
             if repos.is_some() && p.values.contains_key("--base") {
@@ -943,6 +970,7 @@ pub fn parse(args: &[String]) -> Result<Cmd, String> {
                 trust: p.bools.iter().any(|b| b == "--trust"),
                 repos,
                 group: p.values.get("--group").cloned(),
+                here,
             })
         }
         "ls" | "list" => {
@@ -1077,9 +1105,32 @@ mod tests {
                 trust: false,
                 repos: None,
                 group: None,
+                here: false,
             }
         );
         assert!(matches!(p("new . --agent claude --branch b --trust go").unwrap(), Cmd::New { trust: true, .. }));
+    }
+
+    #[test]
+    fn new_here_parses_and_conflicts() {
+        let Cmd::New { repo, here, branch, base, trust, .. } = p("new ~/src/web-shop --here --agent claude go on").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((repo.as_str(), here, branch, base, trust), ("~/src/web-shop", true, None, None, false));
+        assert!(matches!(p("new . --agent codex go").unwrap(), Cmd::New { here: false, .. }));
+        for (flags, which) in [
+            ("--branch b", "--branch"),
+            ("--base main", "--base"),
+            ("--repos a,b", "--repos"),
+            ("--all", "--all"),
+            ("--group 1a2b", "--group"),
+            ("--trust", "--trust"),
+        ] {
+            let e = p(&format!("new . --here --agent claude {flags} go")).unwrap_err();
+            assert!(e.starts_with(&format!("--here and {which}")), "{flags}: {e}");
+        }
+        assert!(p("new . --here --agent claude --trust go").unwrap_err().contains("never auto-approved"));
     }
 
     #[test]
