@@ -754,6 +754,9 @@ impl Hub {
             branch: p.branch,
             agent: p.agent,
             goal: p.goal,
+            placement: Default::default(),
+            base_ref: None,
+            start_head: None,
         };
         let inherits = place.inherits_origin();
         let mut st = self.lock();
@@ -820,6 +823,9 @@ impl Hub {
             branch: p.branch,
             agent: p.agent,
             goal: p.goal,
+            placement: Default::default(),
+            base_ref: None,
+            start_head: None,
         };
         let ws = NewWorkspace {
             workspace_path: made.workspace.to_string_lossy().into_owned(),

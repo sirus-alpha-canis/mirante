@@ -37,6 +37,10 @@ pub enum CoreError {
     /// in the workspace folder itself): `(repo name, changes, more)` per dirty one.
     #[error("{}", dirty_workspace_message(dirty))]
     DirtyWorkspace { dirty: Vec<(String, Vec<String>, usize)> },
+    /// An in-place task asked for a checkout another open in-place task holds (`task_id`;
+    /// empty when only the database index caught it).
+    #[error("{path} is already in use by in-place task {task_id}; archive it first")]
+    CheckoutHeld { path: String, task_id: String },
     #[error("claude binary not found: {0}")]
     ClaudeNotFound(String),
     /// A bounded queue is full (e.g. pending memory proposals).

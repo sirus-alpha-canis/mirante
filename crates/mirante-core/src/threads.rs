@@ -683,6 +683,9 @@ mod tests {
             branch: branch.into(),
             agent: AgentKind::Claude,
             goal: "g".into(),
+            placement: Default::default(),
+            base_ref: None,
+            start_head: None,
         })
         .unwrap()
     }
@@ -696,6 +699,9 @@ mod tests {
                 branch: branch.into(),
                 agent: AgentKind::Claude,
                 goal: "work the PR".into(),
+                placement: Default::default(),
+                base_ref: None,
+                start_head: None,
             },
             None,
             NewThread {

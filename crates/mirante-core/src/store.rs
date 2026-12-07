@@ -8,7 +8,7 @@ use crate::error::{CoreError, Result};
 use crate::model::NewWorkspace;
 use crate::model::{
     new_id, now_ms, AgentKind, ChildKind, Conversation, Event, GroupKind, GroupRole, Lifecycle, NewTask,
-    PermissionRequest, PermissionStatus, Session, Status, Task, TaskRepo, Turn,
+    PermissionRequest, PermissionStatus, Placement, Session, Status, Task, TaskRepo, Turn,
 };
 
 /// A page of one task's events, newest first (see [`Store::task_events_page`]).
@@ -31,6 +31,7 @@ pub(crate) const MIGRATIONS: &[(i64, &str)] = &[
     (12, include_str!("migrations/0012_threads.sql")),
     (13, include_str!("migrations/0013_orchestration.sql")),
     (14, include_str!("migrations/0014_workspace_body_and_summary_probe.sql")),
+    (15, include_str!("migrations/0015_task_placement.sql")),
 ];
 
 /// True for a UNIQUE / PRIMARY KEY constraint violation (the DB-level backstop for locks).
@@ -76,7 +77,7 @@ macro_rules! sql_text_enum {
         }
     )+};
 }
-sql_text_enum!(Status, Lifecycle, AgentKind, PermissionStatus, GroupRole, GroupKind, ChildKind);
+sql_text_enum!(Status, Lifecycle, AgentKind, PermissionStatus, GroupRole, GroupKind, ChildKind, Placement);
 
 /// Single owner of Mirante's durable state. Every mutation runs in one transaction that
 /// also appends its audit event, so state and trail never diverge.
@@ -209,10 +210,10 @@ mod tests {
         let dir = TempDir::new("store-migrate");
         let path = dir.path().join("db/mirante.sqlite");
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 14);
+        assert_eq!(s.schema_version().unwrap(), 15);
         drop(s);
         let s = Store::open(&path).unwrap();
-        assert_eq!(s.schema_version().unwrap(), 14);
+        assert_eq!(s.schema_version().unwrap(), 15);
     }
 
     #[test]
@@ -291,7 +292,8 @@ pub(crate) fn insert_event(
 
 pub(crate) const TASK_COLUMNS: &str =
     "id, title, repo_path, worktree_path, branch, agent, goal, notes, lifecycle, status, \
-     created_at, updated_at, workspace_path, group_path, group_id, group_role, parent_id, child_kind";
+     created_at, updated_at, workspace_path, group_path, group_id, group_role, parent_id, child_kind, \
+     placement, base_ref, start_head";
 
 pub(crate) fn task_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     Ok(Task {
@@ -313,6 +315,9 @@ pub(crate) fn task_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         group_role: r.get(15)?,
         parent_id: r.get(16)?,
         child_kind: r.get(17)?,
+        placement: r.get(18)?,
+        base_ref: r.get(19)?,
+        start_head: r.get(20)?,
     })
 }
 
@@ -327,6 +332,17 @@ fn event_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e)))?,
         ts_ms: r.get(5)?,
     })
+}
+
+/// The open in-place task that holds the checkout `path`, if any (the lock of migration 15).
+fn in_place_holder(conn: &Connection, path: &str) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM tasks WHERE placement = 'in_place' AND lifecycle != 'archived' AND worktree_path = ?1",
+            [path],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 pub(crate) fn load_task(conn: &Connection, id: &str) -> Result<Task> {
@@ -437,6 +453,9 @@ impl Store {
             group_role: group.map(|(_, r)| r),
             parent_id,
             child_kind,
+            placement: new.placement,
+            base_ref: new.base_ref,
+            start_head: new.start_head,
         };
         let tx = self.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some((g, role)) = group {
@@ -445,10 +464,15 @@ impl Store {
         if let Some(sp) = &spawn {
             crate::orchestration::check_spawn(&tx, sp)?;
         }
+        if task.placement == Placement::InPlace {
+            if let Some(holder) = in_place_holder(&tx, &task.worktree_path)? {
+                return Err(CoreError::CheckoutHeld { path: task.worktree_path, task_id: holder });
+            }
+        }
         tx.execute(
             &format!(
                 "INSERT INTO tasks ({TASK_COLUMNS}) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, \
-                 ?15, ?16, ?17, ?18)"
+                 ?15, ?16, ?17, ?18, ?19, ?20, ?21)"
             ),
             params![
                 task.id,
@@ -468,9 +492,15 @@ impl Store {
                 task.group_id,
                 task.group_role,
                 task.parent_id,
-                task.child_kind
+                task.child_kind,
+                task.placement,
+                task.base_ref,
+                task.start_head
             ],
-        )?;
+        )
+        .map_err(|e| {
+            map_unique(e, || CoreError::CheckoutHeld { path: task.worktree_path.clone(), task_id: String::new() })
+        })?;
         let mut payload = serde_json::to_value(&task)?;
         if let Some(ws) = &ws {
             for (i, r) in ws.repos.iter().enumerate() {
@@ -704,6 +734,9 @@ fn sample_task(title: &str) -> NewTask {
         branch: title.to_string(),
         agent: AgentKind::Claude,
         goal: "ship it".into(),
+        placement: Placement::Worktree,
+        base_ref: None,
+        start_head: None,
     }
 }
 
@@ -914,6 +947,70 @@ mod task_tests {
         s.append_event(None, "boot", &json!({})).unwrap();
         assert!(s.conn.execute("UPDATE events SET kind = 'x'", []).is_err());
         assert!(s.conn.execute("DELETE FROM events", []).is_err());
+    }
+
+    fn in_place(title: &str, checkout: &str) -> NewTask {
+        NewTask {
+            repo_path: checkout.into(),
+            worktree_path: checkout.into(),
+            placement: Placement::InPlace,
+            start_head: Some("abc123".into()),
+            ..sample_task(title)
+        }
+    }
+
+    #[test]
+    fn in_place_lock_is_unique_per_checkout() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = s.create_task(in_place("a", "/src/web-shop")).unwrap();
+        assert_eq!((a.placement, a.start_head.as_deref()), (Placement::InPlace, Some("abc123")));
+        assert_eq!(s.get_task(&a.id).unwrap(), a);
+        match s.create_task(in_place("b", "/src/web-shop")) {
+            Err(CoreError::CheckoutHeld { path, task_id }) => assert_eq!((path.as_str(), task_id), ("/src/web-shop", a.id.clone())),
+            other => panic!("expected CheckoutHeld, got {other:?}"),
+        }
+        // Another checkout is free, and worktree tasks never take the lock.
+        s.create_task(in_place("c", "/src/other")).unwrap();
+        s.create_task(NewTask { worktree_path: "/src/web-shop".into(), ..sample_task("d") }).unwrap();
+        // The index backs the lock without the check.
+        let e = s
+            .conn
+            .execute(
+                "INSERT INTO tasks (id, title, repo_path, worktree_path, branch, agent, goal, notes, lifecycle, status, \
+                 created_at, updated_at, placement) VALUES ('x', 'x', '/r', '/src/web-shop', 'b', 'claude', 'g', '', \
+                 'active', 'idle', 1, 1, 'in_place')",
+                [],
+            )
+            .unwrap_err();
+        assert!(is_unique_violation(&e));
+    }
+
+    #[test]
+    fn archived_in_place_frees_the_lock() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = s.create_task(in_place("a", "/src/web-shop")).unwrap();
+        s.transition_lifecycle(&a.id, Lifecycle::Archiving).unwrap();
+        assert!(matches!(s.create_task(in_place("b", "/src/web-shop")), Err(CoreError::CheckoutHeld { .. })));
+        s.transition_lifecycle(&a.id, Lifecycle::Archived).unwrap();
+        let b = s.create_task(in_place("b", "/src/web-shop")).unwrap();
+        assert_eq!(b.placement, Placement::InPlace);
+    }
+
+    #[test]
+    fn placement_is_fixed() {
+        let mut s = Store::open_in_memory().unwrap();
+        let a = s.create_task(in_place("a", "/src/web-shop")).unwrap();
+        let w = s.create_task(NewTask { base_ref: Some("main".into()), ..sample_task("w") }).unwrap();
+        assert_eq!((w.placement, w.base_ref.as_deref()), (Placement::Worktree, Some("main")));
+        for (id, to) in [(&a.id, "worktree"), (&w.id, "in_place")] {
+            let e = s.conn.execute("UPDATE tasks SET placement = ?2 WHERE id = ?1", params![id, to]).unwrap_err();
+            assert!(e.to_string().contains("placement is fixed"), "{e}");
+        }
+        assert!(s.conn.execute("UPDATE tasks SET placement = 'elsewhere' WHERE id = ?1", [&w.id]).is_err());
+        // Worktree tasks serialize as before: no placement key.
+        let v = serde_json::to_value(&w).unwrap();
+        assert!(v.get("placement").is_none() && v.get("start_head").is_none());
+        assert_eq!(serde_json::to_value(&a).unwrap()["placement"], "in_place");
     }
 }
 

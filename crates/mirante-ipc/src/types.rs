@@ -1518,6 +1518,9 @@ mod tests {
             group_role: None,
             parent_id: None,
             child_kind: None,
+            placement: Default::default(),
+            base_ref: None,
+            start_head: None,
         };
         let v = TaskView {
             task,

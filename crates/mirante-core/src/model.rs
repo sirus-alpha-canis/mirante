@@ -126,6 +126,23 @@ pub enum ChildKind {
 }
 text_enum!(ChildKind, "child_kind", { Thread => "thread", Spawn => "spawn" });
 
+/// Where a task runs: a new worktree Mirante made, or the person's own checkout, on its
+/// current branch with its uncommitted changes (`InPlace`). Fixed at creation.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Placement {
+    #[default]
+    Worktree,
+    InPlace,
+}
+text_enum!(Placement, "placement", { Worktree => "worktree", InPlace => "in_place" });
+
+impl Placement {
+    pub fn is_worktree(&self) -> bool {
+        *self == Placement::Worktree
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionStatus {
@@ -184,6 +201,17 @@ pub struct Task {
     /// What kind of child it is (set exactly when `parent_id` is).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_kind: Option<ChildKind>,
+    /// Where it runs (absent: a new worktree). In place, `repo_path` and `worktree_path`
+    /// are both the person's checkout.
+    #[serde(default, skip_serializing_if = "Placement::is_worktree")]
+    pub placement: Placement,
+    /// A new worktree: the branch it was based on, by name. `None` for older tasks and
+    /// in-place tasks (diffs then use the checkout's live current branch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_ref: Option<String>,
+    /// In place: the checkout's HEAD when the task was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_head: Option<String>,
 }
 
 impl Task {
@@ -228,6 +256,9 @@ pub struct NewTask {
     pub branch: String,
     pub agent: AgentKind,
     pub goal: String,
+    pub placement: Placement,
+    pub base_ref: Option<String>,
+    pub start_head: Option<String>,
 }
 
 /// The durable agent conversation of a task. `native_session_id` is the agent's own id

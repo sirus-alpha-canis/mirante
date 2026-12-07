@@ -1,0 +1,136 @@
+# Where a task runs: a new worktree from a chosen base, or work in place
+
+> **For agentic workers:** use superpowers:subagent-driven-development or superpowers:executing-plans. Steps use checkboxes; TDD.
+
+**Goal:** when creating a task, the person picks where it runs:
+- **New worktree:** today's behaviour, with a base branch they can pick.
+- **Work in place:** the agent runs in the existing checkout, on its current branch, with its uncommitted changes.
+
+The cockpit preselects in place when the checkout looks like work in progress.
+
+**Why:** dogfooding, 2026-12-07. Someone on `feature/checkout` with 380 uncommitted files asks an agent to continue. Today the task lands in a fresh worktree without those files. The real checkout is read-only for the agent, and git will not check out the same branch twice. T3 Code lets a conversation run in the project folder or in a new worktree; we studied behaviour only (clean room).
+
+**Finding:** the clients already send `base: "HEAD"` (`DispatchComposer.tsx`). `WorktreeManager::create_at` falls back to `current_branch(repo)`, and `diff.rs` diffs against the checkout's current branch. So a new worktree already starts from the checkout's current commit. What hurts is that uncommitted work stays behind, the read-only rule and the branch lock. In place is the real feature.
+
+## Founder decisions (defaults taken 2026-12-07; change any of them)
+1. Per-repo in place inside workspace tasks: deferred. In place is single-repo in v1.
+2. In-place Codex keeps `workspace-write` + `on-request`: the same as running `codex` there by hand. The cockpit says so.
+3. A manual start after the checkout moved to another branch: warn only. Auto-resume is refused.
+4. The cwd fallback in `identify` is not extended to in-place checkouts, so the person's own terminal there stays Person.
+5. Default diff scope: **Uncommitted**, with **Since task start** one click away.
+
+## Design
+1. **Base for a new worktree.**
+   - Default: the checkout's current branch, sent **by name**.
+   - Stored in `tasks.base_ref`.
+   - `diff.rs` uses the stored base. Older tasks fall back to the live current branch.
+   - The cockpit chip lists local branches, with `main` one click away.
+2. **Work in place.** `CreateTask.place: "worktree" | "in_place"` (default `worktree`).
+   - **Path checks:** the daemon realpaths `repo`.
+     - It must equal `git rev-parse --show-toplevel`.
+     - It must not be bare, have no commits or be on a detached HEAD.
+     - It must not be inside `~/.mirante` or the worktrees root (raw and canonical), and must not be `$HOME` or `/`.
+   - **Refused combinations:** `in_place` with `repos`, `group`, a thread, a spawn or `--trust`.
+   - **What is stored:** `repo_path = worktree_path = <canonical checkout>`, `branch` = its current branch, `placement = in_place`, `start_head` = the HEAD sha.
+   - No git write happens at creation.
+3. **The lock.** A partial unique index on `tasks(worktree_path) WHERE placement='in_place' AND lifecycle!='archived'`.
+   - It survives restarts.
+   - A second task is a `Conflict` that names the task already holding the checkout.
+4. **One accessor for the folder.** `Hub::checked_worktree` becomes `Hub::task_dir`.
+   - In-place tasks: canonicalize, then require it equals the stored path, is still the git top level and is still outside the root.
+   - Every caller goes through it: diff, diff_stat, files, shells, rules, dna.
+5. **Diff.**
+   - `uncommitted` = the working tree vs HEAD, plus untracked files.
+   - `since_start`: at session start, snapshot the working tree as a tree object (a temp index under the session dir, `GIT_INDEX_FILE=… git add -A && git write-tree`). The scope diffs that snapshot against a fresh one, so the agent's work stands apart from what was already there.
+6. **Delete/archive.**
+   - `check_checkouts` and `remove_checkouts` do nothing for in-place tasks. `discard`/force is refused.
+   - Recovery only marks the task archived. Shells close and the session dir goes.
+   - The folder, branch and changes are never touched.
+7. **The branch moved under the agent.**
+   - At each turn end (Stop hook) and at session start/resume, compare `symbolic-ref HEAD` with `task.branch`.
+   - On a mismatch:
+     - a `checkout_moved {from,to}` event;
+     - a `TaskView.checkout_moved` flag;
+     - a banner in Detail;
+     - auto-resume is refused.
+8. **Identity.**
+   - An in-place agent is still recognised by its process tree, tty and env markers (`AGENT_ENV` / `TASK_ENV`).
+   - Person shells scrub the markers.
+   - `access.rs` is unchanged apart from `repo.state` (Person).
+9. **memguard.**
+   - `find_orphans` stays scoped to the worktree root, so the person's own dev server is never killed.
+   - It adds orphans found by an env marker that names an in-place task: ppid 1, same uid.
+10. **Launch.**
+    - Claude: cwd = the checkout, manual permission mode, plus a deny rule for `Edit/Write(//<checkout>/.mirante/**)`.
+    - Codex: unchanged.
+    - DNA and skills read `repo_path`, which is the checkout itself.
+
+## Security
+- An agent in place writes to the person's real checkout. That is no worse than starting claude or codex there by hand, and nothing auto-approves:
+  - `--trust` is refused;
+  - Claude starts in manual mode;
+  - Codex asks for anything beyond its sandbox.
+- One in-place task per checkout; SQLite holds the lock.
+- Every path is realpathed and checked again at each access.
+- A branch switch is warned about, and auto-resume stops.
+- Concurrent edits by the person are not prevented; "since task start" tells them apart.
+- Residual risk: an in-place agent that scrubs its env and leaves its process tree and tty is seen as a Person, because there is no cwd fallback. This is documented; identity checks are defence in depth.
+
+## Tasks
+### Batch A: daemon, core, store, CLI
+- [x] A1 migration `0015_task_placement.sql` (`placement` with CHECK and default `worktree`, `base_ref`, `start_head`, the partial unique index, a trigger that keeps `placement` fixed). `model.rs` `Placement`, `store.rs`. Tests:
+  - `in_place_lock_is_unique_per_checkout`
+  - `archived_in_place_frees_the_lock`
+  - `placement_is_fixed`
+  - *As built:* `Placement` (`worktree` default, serialized only when `in_place`), `Task`/`NewTask` gain `placement`, `base_ref`, `start_head`. A second in-place task fails with `CoreError::CheckoutHeld { path, task_id }` (checked in the insert transaction; the index is the backstop, `task_id` empty then).
+- [ ] A2 `worktree.rs` `in_place_problem(path, root, home)`. Tests:
+  - `in_place_refuses_subfolder_bare_detached_home_and_mirante_paths`
+  - `in_place_refuses_symlinked_path_into_root`
+- [ ] A3 ipc `CreateTask.place`, `TaskDiffParams.scope`, `TaskView.checkout_moved`, and `repo.state` → `{branch, default_branch, detached, changed, untracked, in_place_task}`. `access.rs` (`repo.state` = Person); the classification test still passes.
+- [ ] A4 `hub/mod.rs`: in-place create, `task_dir`, no-op checkouts, discard refused. Tests:
+  - `in_place_task_runs_in_the_checkout`
+  - `archive_in_place_keeps_folder_branch_and_changes`
+  - `second_in_place_on_same_checkout_conflicts`
+  - `in_place_refused_for_workspace_group_thread_trust`
+- [ ] A5 `diff.rs`: stored base and the since-start snapshot. Tests:
+  - `in_place_diff_is_worktree_vs_head`
+  - `since_start_hides_preexisting_changes`
+  - `diff_uses_recorded_base_after_checkout_switch`
+- [ ] A6 `session.rs`, `resume.rs`: the snapshot and `checkout_moved`. Tests:
+  - `branch_switch_emits_checkout_moved`
+  - `auto_resume_refused_when_checkout_moved`
+- [ ] A7 `recover.rs`, `memguard/orphans.rs`. Tests:
+  - `recovery_never_removes_in_place_checkout`
+  - `person_process_in_checkout_is_not_an_orphan`
+  - `in_place_agent_orphan_found_by_marker`
+- [ ] A8 `hub/dna.rs` and `claude_launch.rs`. Tests:
+  - `person_terminal_in_in_place_checkout_is_person`
+  - `in_place_agent_is_agent_by_marker`
+  - `in_place_denies_mirante_memory_writes`
+- [ ] A9 CLI:
+  - `mirante new <repo> --here`, which conflicts with `--branch`, `--base`, `--repos` and `--trust`;
+  - `mirante ls` shows "in place";
+  - the `--base` default becomes the current branch name.
+  - Test: `new_here_parses_and_conflicts`.
+- [ ] A10 bridge: `repo.state` and `place` reach the cockpit. Refuse `in_place` from remote devices, if a remote path exists. Pin it in `security.test.ts`.
+
+### Batch B: cockpit
+- [ ] B1 `lib/protocol.ts`: `repoState`, `place`, `scope`; `security.test.ts`.
+- [ ] B2 `DispatchComposer.tsx`: a "Where" chip (New worktree from [base ▾] / Work in place).
+  - The smart default comes from `lib/dispatch.ts` `suggestPlace(state)`, with the reason ("on feature/checkout with 380 uncommitted files").
+  - It is forced to a worktree for a group target, or when another task already holds the checkout (named).
+  - Tests: `suggestPlace_*`, and the reason renders.
+- [ ] B3 Detail:
+  - an "in place · ~/src/web-shop" badge and the `checkout_moved` banner;
+  - DiffTab: an Uncommitted / Since task start toggle;
+  - Delete: "the folder, branch and changes stay" wording, with no "Delete anyway".
+  - Tests.
+
+### Batch C: docs
+- [ ] C1 README (in place), SECURITY.md (notes), `docs/dogfood/cockpit.md` steps, CHANGELOG Unreleased.
+
+## Out of scope (v1)
+- Per-repo in place inside workspace tasks.
+- Carrying uncommitted work into a new worktree.
+- Locking against the person's own edits.
+- In-place dispatch from remote devices.

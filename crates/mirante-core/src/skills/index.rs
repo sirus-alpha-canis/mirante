@@ -1003,6 +1003,9 @@ mod tests {
             branch: "b".into(),
             agent: AgentKind::Claude,
             goal: goal.into(),
+            placement: Default::default(),
+            base_ref: None,
+            start_head: None,
         })
         .unwrap()
         .id
