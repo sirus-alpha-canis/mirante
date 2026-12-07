@@ -89,11 +89,12 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - *As built:* `in_place_checkout(path, root, home) -> Result<InPlaceCheckout {path, branch, head}, String>` does the checks and returns what the hub stores; `in_place_problem` is its `.err()`. Paths under `~/.mirante` or the root are refused before any git runs there.
 - [x] A3 ipc `CreateTask.place`, `TaskDiffParams.scope`, `TaskView.checkout_moved`, and `repo.state` → `{branch, default_branch, detached, changed, untracked, in_place_task}`. `access.rs` (`repo.state` = Person); the classification test still passes.
   - *As built:* `Place` (`worktree` | `in_place`, omitted on the wire when `worktree`), `DiffScope` (`uncommitted` | `since_start`), `TaskDiffParams`, `RepoStateParams`/`RepoState`, `method::REPO_STATE`. `checkout_moved` is always false until A6; `repo.state` is dispatched from A4 and `task.diff` takes `TaskDiffParams` from A5. Test: `placement_fields_are_additive_on_the_wire`.
-- [ ] A4 `hub/mod.rs`: in-place create, `task_dir`, no-op checkouts, discard refused. Tests:
+- [x] A4 `hub/mod.rs`: in-place create, `task_dir`, no-op checkouts, discard refused. Tests:
   - `in_place_task_runs_in_the_checkout`
   - `archive_in_place_keeps_folder_branch_and_changes`
   - `second_in_place_on_same_checkout_conflicts`
   - `in_place_refused_for_workspace_group_thread_trust`
+  - *As built:* `Hub::create_in_place` (refuses `repos`, group, thread, spawn, a branch, a base other than `HEAD`, and anything inside Mirante's home or root; no git write). Worktree tasks now store `base_ref` (the given base, else the checkout's current branch). `task_dir` replaces `checked_worktree` everywhere; in place it re-checks canonical path, top level and root/home each access. Force/discard on an in-place task is a `Conflict` before anything changes. `repo.state` is dispatched (`Hub::repo_state`). Trust: the daemon has no per-task trust flag (it is the CLI's auto-answer), so the `--trust` refusal lands in A9; the test covers the rest. Extra tests: `task_dir_of_an_in_place_task_is_checked_at_each_access`, `count_status_counts_renames_once`.
 - [ ] A5 `diff.rs`: stored base and the since-start snapshot. Tests:
   - `in_place_diff_is_worktree_vs_head`
   - `since_start_hides_preexisting_changes`

@@ -712,7 +712,7 @@ impl Hub {
         }
         // git, unlocked: cite committed lines at the worktree's HEAD (never through a
         // worktree folder swapped for a symlink).
-        let worktree = &self.checked_worktree(&task).map_err(HubError::Conflict)?;
+        let worktree = &self.task_dir(&task).map_err(HubError::Conflict)?;
         let invalid = |e: DnaError| HubError::Invalid(e.to_string());
         let commit = rev_parse(worktree, "HEAD").map_err(dna_err)?;
         let mut anchors = Vec::with_capacity(p.anchors.len());
@@ -893,7 +893,7 @@ impl Hub {
         }
         self.dna_ensure_fresh(&repo)?;
         let live = task.lifecycle != Lifecycle::Archived;
-        let checked = if live { Some(self.checked_worktree(&task).map_err(HubError::Conflict)?) } else { None };
+        let checked = if live { Some(self.task_dir(&task).map_err(HubError::Conflict)?) } else { None };
         let files: Vec<String> = if let Some(worktree) = &checked {
             let d = crate::diff::task_diff(&repo, worktree, &task.branch).map_err(HubError::Conflict)?;
             d.files.into_iter().map(|f| f.path).chain(d.untracked).collect()

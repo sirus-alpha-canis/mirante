@@ -151,7 +151,7 @@ impl Hub {
             (t, repos)
         };
         let cwd = match (&t.workspace_path, &p.repo) {
-            (None, _) => self.checked_worktree(&t).map_err(HubError::Conflict)?,
+            (None, _) => self.task_dir(&t).map_err(HubError::Conflict)?,
             (Some(ws), None) => match self.worktrees.real_path(Path::new(ws)) {
                 Ok(Some(p)) => p,
                 Ok(None) => {

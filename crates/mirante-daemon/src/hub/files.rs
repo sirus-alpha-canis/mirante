@@ -157,7 +157,7 @@ impl Hub {
         let limit = p.limit.unwrap_or(FILES_DEFAULT).clamp(1, FILES_MAX);
         let mut all = Vec::new();
         match &t.workspace_path {
-            None => all.extend(self.worktree_files(&self.checked_worktree(&t).map_err(HubError::Conflict)?)?),
+            None => all.extend(self.worktree_files(&self.task_dir(&t).map_err(HubError::Conflict)?)?),
             Some(ws) => {
                 for r in &self.checked_repos(&t, &repos).map_err(HubError::Conflict)? {
                     let files = self.worktree_files(Path::new(&r.worktree_path))?;

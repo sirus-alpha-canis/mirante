@@ -344,6 +344,7 @@ fn dispatch_as(hub: &Hub, caller: &Caller, who: &Identity, m: &str, p: Value) ->
         method::DAEMON_DOCTOR => out(hub.doctor()),
         method::DAEMON_SETTINGS => out(hub.settings(params(p)?)),
         method::REPO_FILES => out(hub.repo_files(&params(p)?)),
+        method::REPO_STATE => out(hub.repo_state(&params(p)?)),
         method::TASK_FILES => out(hub.task_files(&params(p)?)),
         method::TASK_FILE => out(hub.task_file(&params(p)?)),
         method::TASK_SUBAGENTS => out(hub.task_subagents(&params(p)?)),

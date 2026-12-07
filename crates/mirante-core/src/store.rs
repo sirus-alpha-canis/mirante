@@ -966,7 +966,9 @@ mod task_tests {
         assert_eq!((a.placement, a.start_head.as_deref()), (Placement::InPlace, Some("abc123")));
         assert_eq!(s.get_task(&a.id).unwrap(), a);
         match s.create_task(in_place("b", "/src/web-shop")) {
-            Err(CoreError::CheckoutHeld { path, task_id }) => assert_eq!((path.as_str(), task_id), ("/src/web-shop", a.id.clone())),
+            Err(CoreError::CheckoutHeld { path, task_id }) => {
+                assert_eq!((path.as_str(), task_id), ("/src/web-shop", a.id.clone()))
+            }
             other => panic!("expected CheckoutHeld, got {other:?}"),
         }
         // Another checkout is free, and worktree tasks never take the lock.

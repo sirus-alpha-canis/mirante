@@ -192,7 +192,9 @@ pub fn in_place_checkout(path: &Path, root: &Path, home: &Path) -> std::result::
     if canon.parent().is_none() || forms(home).contains(&canon) {
         return Err(format!("{shown} is not a project checkout: pick the repository's folder"));
     }
-    for (managed, what) in [(home.join(".mirante"), "Mirante's own folder"), (root.to_path_buf(), "Mirante's worktrees")] {
+    for (managed, what) in
+        [(home.join(".mirante"), "Mirante's own folder"), (root.to_path_buf(), "Mirante's worktrees")]
+    {
         let inside = forms(&managed).iter().any(|m| canon.starts_with(m) || path.starts_with(m));
         if inside {
             return Err(format!("{shown} is inside {what}: a task runs in place only in your own checkout"));

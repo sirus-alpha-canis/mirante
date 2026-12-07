@@ -55,7 +55,7 @@ impl Hub {
                     return Err(HubError::Conflict(format!("task {} is archived; its worktree is gone", t.branch)));
                 }
                 // Never through a worktree folder swapped for a symlink.
-                let root = self.checked_worktree(&t).map_err(HubError::Conflict)?;
+                let root = self.task_dir(&t).map_err(HubError::Conflict)?;
                 let root = std::fs::canonicalize(&root)
                     .map_err(|e| HubError::Conflict(format!("worktree {}: {e}", t.worktree_path)))?;
                 let project = self.checkout(&t.repo_path)?;
