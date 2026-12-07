@@ -53,6 +53,10 @@ pub const RESUME_MAX_AGE_MS: i64 = 12 * 3_600_000;
 /// Why a launch made by auto-resume waits instead of failing.
 pub const MEMORY_TIGHT: &str = "memory is tight";
 
+/// Why an in-place task is not brought back: its checkout is on another branch than the
+/// task's (the person switched it; a manual start still may, with a warning).
+pub const CHECKOUT_MOVED_REFUSAL: &str = "the checkout moved to another branch";
+
 /// Written by recovery for each candidate it queues (`{boot}`: the run that queued it). A
 /// run that goes down before resuming it leaves it pending, and the next run resumes it
 /// when the newest such marker is from the run just before.
@@ -226,6 +230,9 @@ impl State {
         let native = self.store.latest_conversation(task_id)?.and_then(|c| c.native_session_id);
         if native.is_none() {
             return Ok(Some("no native conversation to resume"));
+        }
+        if task.placement == mirante_core::model::Placement::InPlace && self.checkout_moved(task_id)? {
+            return Ok(Some(CHECKOUT_MOVED_REFUSAL));
         }
         Ok(None)
     }
@@ -706,6 +713,39 @@ mod tests {
         let skipped = kinds_with(&hub, &t, "session.auto_resume_skipped");
         assert_eq!(skipped.len(), 1, "{skipped:?}");
         assert!(skipped[0]["reason"].as_str().unwrap().contains("person"), "{skipped:?}");
+    }
+
+    /// In place, the person switched the checkout's branch while the daemon was down: the
+    /// agent is not brought back onto it (a manual start still may, with a warning).
+    #[test]
+    fn auto_resume_refused_when_checkout_moved() {
+        let k = file_kit();
+        k.git(&["checkout", "-q", "-b", "feature/checkout"]);
+        let t = k.create_here(AgentKind::Claude).task.id;
+        k.hub.start_session(StartSession { task: t.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        k.emit(DriverEvent::Boot(BootState::Ready));
+        k.emit(DriverEvent::NativeId("nat-here".into()));
+        k.hub.shutdown();
+        k.git(&["checkout", "-q", "trunk"]);
+        let (hub, r) = restarted(&k);
+        assert_eq!(r.resume, vec![t.clone()]);
+        assert!(hub.run_auto_resume(&r.resume, false).is_empty());
+        assert!(!hub.get_task(&t).unwrap().live);
+        let skipped = kinds_with(&hub, &t, "session.auto_resume_skipped");
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert!(skipped[0]["reason"].as_str().unwrap().contains("branch"), "{skipped:?}");
+        let moved = kinds_with(&hub, &t, super::super::CHECKOUT_MOVED);
+        assert_eq!(moved, vec![json!({"from": "feature/checkout", "to": "trunk", "moved": true})]);
+        assert!(hub.get_task(&t).unwrap().checkout_moved);
+        // Unmoved, an in-place task comes back as any other.
+        let k = file_kit();
+        let t = k.create_here(AgentKind::Claude).task.id;
+        k.hub.start_session(StartSession { task: t.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        k.emit(DriverEvent::Boot(BootState::Ready));
+        k.emit(DriverEvent::NativeId("nat-here".into()));
+        k.hub.shutdown();
+        let (hub, r) = restarted(&k);
+        assert_eq!(hub.run_auto_resume(&r.resume, false), vec![t]);
     }
 
     /// The person resumed it while auto-resume was on its way: a skip, never a failure.

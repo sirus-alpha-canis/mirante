@@ -550,9 +550,15 @@ impl State {
             orchestration: self.store.orchestration(&task.id)?,
             orchestrator_live: live.map(|l| l.orchestrator),
             spawn_pending: self.store.pending_proposals(&task.id)?,
-            checkout_moved: false,
+            checkout_moved: task.placement == Where::InPlace && self.checkout_moved(&task.id)?,
             task,
         })
+    }
+
+    /// An in-place task's checkout is on another branch than the task's (the newest
+    /// [`CHECKOUT_MOVED`] says so).
+    pub(crate) fn checkout_moved(&self, task_id: &str) -> Result<bool> {
+        Ok(self.store.last_task_event(task_id, CHECKOUT_MOVED)?.is_some_and(|e| e.payload["moved"] == true))
     }
 
     pub(crate) fn views(&self, archived: bool) -> Result<Vec<TaskView>> {
@@ -1106,9 +1112,6 @@ impl Hub {
     /// In place: records the checkout's working tree now (untracked files included) as a
     /// tree object, in a `checkout_snapshot` event; `since_start` diffs against the newest.
     /// Only objects are written to the repository. Returns the tree id.
-    // Called at session start from A6 (docs/plans/2026-12-07-task-placement.md); drop the
-    // allow then.
-    #[allow(dead_code)]
     pub(crate) fn snapshot_checkout(&self, t: &Task) -> Result<String> {
         let dir = self.task_dir(t).map_err(HubError::Conflict)?;
         let tree = self.with_temp_index(|index| crate::diff::snapshot_tree(&dir, index))?;
@@ -1116,6 +1119,70 @@ impl Hub {
         st.event(Some(&t.id), CHECKOUT_SNAPSHOT, json!({ "tree": tree }))?;
         st.publish();
         Ok(tree)
+    }
+
+    /// In place, at session start: the checkout is checked ([`Hub::task_dir`]: a launch
+    /// there is refused when it fails), its working tree snapshotted when the task has no
+    /// snapshot yet (so "since task start" keeps meaning the task's start across sessions
+    /// and resumes), and its branch compared ([`Hub::check_checkout_branch`]). Nothing for
+    /// a worktree task.
+    pub(crate) fn prepare_in_place(&self, reference: &str) -> Result<()> {
+        let t = self.lock().resolve(reference)?;
+        if t.placement != Where::InPlace || t.lifecycle == Lifecycle::Archived {
+            return Ok(());
+        }
+        self.task_dir(&t).map_err(HubError::Conflict)?;
+        let snapped = self.lock().store.last_task_event(&t.id, CHECKOUT_SNAPSHOT)?.is_some();
+        if !snapped {
+            if let Err(e) = self.snapshot_checkout(&t) {
+                // The diff's "since task start" says there is no snapshot; the agent may run.
+                self.lock().log_error(Some(&t.id), "snapshot of the checkout at session start", &e);
+            }
+        }
+        self.check_checkout_branch(&t.id);
+        Ok(())
+    }
+
+    /// In place: compares the checkout's branch with the task's (at session start and at
+    /// each turn end) and records a [`CHECKOUT_MOVED`] when that changes (moved away, to
+    /// another branch, or back). git runs without the hub lock; a checkout that cannot be
+    /// read is logged. Nothing for a worktree task.
+    pub(crate) fn check_checkout_branch(&self, task_id: &str) {
+        let Ok(t) = self.lock().store.get_task(task_id) else {
+            return;
+        };
+        if t.placement != Where::InPlace {
+            return;
+        }
+        let now = self.task_dir(&t).and_then(|dir| {
+            let o = mirante_core::git::Git::new(&dir)
+                .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
+                .output_timeout(self.git_read_limit)
+                .map_err(|e| e.to_string())?;
+            // Exit 1 with no output: a detached HEAD.
+            match o.status.code() {
+                Some(0) => Ok(Some(String::from_utf8_lossy(&o.stdout).trim().to_string())),
+                Some(1) => Ok(None),
+                _ => Err(String::from_utf8_lossy(&o.stderr).trim().to_string()),
+            }
+        });
+        let mut st = self.lock();
+        let now = match now {
+            Ok(b) => b,
+            Err(e) => return st.log_error(Some(task_id), "reading the checkout's branch", &e),
+        };
+        let moved = now.as_deref() != Some(t.branch.as_str());
+        let last = st.store.last_task_event(task_id, CHECKOUT_MOVED).ok().flatten().map(|e| e.payload);
+        let was_moved = last.as_ref().is_some_and(|p| p["moved"] == true);
+        let same = last.as_ref().is_some_and(|p| p["to"] == json!(now));
+        if moved == was_moved && (!moved || same) {
+            return;
+        }
+        let payload = json!({ "from": t.branch, "to": now, "moved": moved });
+        if let Err(e) = st.event(Some(task_id), CHECKOUT_MOVED, payload) {
+            st.log_error(Some(task_id), "checkout moved", &e);
+        }
+        st.publish();
     }
 
     /// What a group may not be (see [`workspace::Guarded`]).
@@ -1606,9 +1673,12 @@ pub(crate) fn mixed_tenants_reason(tenants: &[String]) -> String {
     )
 }
 
-/// How a refusal names a child: `thread <branch>` or `sub-task <branch>`.
 /// The event that records an in-place checkout's working tree at session start.
 pub(crate) const CHECKOUT_SNAPSHOT: &str = "checkout_snapshot";
+/// The event that says an in-place checkout left the task's branch (`{from, to, moved:
+/// true}`, `to` null when detached) or came back to it (`moved: false`). The newest one is
+/// [`TaskView::checkout_moved`].
+pub(crate) const CHECKOUT_MOVED: &str = "checkout_moved";
 
 /// Discarding work is never done in a person's own checkout: an in-place task is archived
 /// with its folder, branch and changes left as they are.
@@ -1720,6 +1790,29 @@ pub(crate) mod testkit {
                     place: Default::default(),
                 })
                 .unwrap()
+        }
+
+        /// A task in place, in the kit's checkout (on its current branch).
+        pub fn create_here(&self, agent: AgentKind) -> TaskView {
+            self.hub
+                .create_task(CreateTask {
+                    group: None,
+                    repos: Vec::new(),
+                    repo: self.repo.to_string_lossy().into_owned(),
+                    agent,
+                    branch: String::new(),
+                    base: None,
+                    goal: "continue here".into(),
+                    title: None,
+                    place: mirante_ipc::types::Place::InPlace,
+                })
+                .unwrap()
+        }
+
+        /// Runs git in the kit's checkout (asserting it succeeds).
+        pub fn git(&self, args: &[&str]) {
+            let ok = Command::new("git").arg("-C").arg(&self.repo).args(args).output().unwrap().status.success();
+            assert!(ok, "git {args:?}");
         }
 
         pub fn kinds(&self, task_id: &str) -> Vec<String> {

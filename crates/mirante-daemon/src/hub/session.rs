@@ -679,6 +679,9 @@ impl Hub {
     /// `resume::resume_refusal`) and memory must not be tight (`Refused(MEMORY_TIGHT)`: the
     /// caller waits and retries). Its `session_launch` says `auto_resume`.
     pub(crate) fn launch(&self, req: StartSession, resume: bool, auto: bool) -> Result<Launch> {
+        // In place: the checkout checked and snapshotted, and its branch compared (a moved
+        // checkout refuses an automatic resume below; a manual start only warns).
+        self.prepare_in_place(&req.task)?;
         let (task, session_id, native, sink, conversation_id, spawning) = {
             let mut st = self.lock();
             // Read under the lock `shutdown` sets it under: a launch either is refused here
@@ -1034,12 +1037,19 @@ impl Hub {
     }
 
     pub fn apply_hook_envelope(&self, e: HookEnvelope) -> Result<()> {
+        // A turn end: an in-place checkout's branch is compared after it is applied.
+        let stop = serde_json::from_str::<Value>(&e.params.payload).is_ok_and(|v| v["hook_event_name"] == "Stop");
+        let task = e.params.task.clone();
         let mut st = self.lock();
         let r = st.apply_hook_locked(e);
         if r.is_err() {
             // Whatever was applied before the error may have opened or settled a card: the
             // hold flags must follow (publish syncs them and sends what was persisted).
             st.publish();
+        }
+        drop(st);
+        if stop && r.is_ok() {
+            self.check_checkout_branch(&task);
         }
         r
     }
@@ -1148,6 +1158,8 @@ impl State {
 impl Hub {
     /// Applies one driver event. Events of a session that is no longer live are ignored.
     pub fn handle_driver_event(&self, session_id: &str, event: DriverEvent) {
+        // The agent went idle (a Codex turn end): an in-place checkout's branch is compared.
+        let idle = matches!(event, DriverEvent::Status { to: Status::Idle, .. });
         let mut st = self.lock();
         let Some(task_id) = st.task_of_session(session_id) else {
             return;
@@ -1157,6 +1169,10 @@ impl Hub {
             let _ = st.event(Some(&task_id), "daemon_error", json!({ "error": e.to_string() }));
         }
         st.publish();
+        drop(st);
+        if idle {
+            self.check_checkout_branch(&task_id);
+        }
     }
 
     /// [`Hub::handle_driver_event`] that survives a panic: the panic is logged (stderr and a
@@ -2589,5 +2605,78 @@ mod tests {
             .start_session(StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() }, true)
             .unwrap();
         assert!(!r.resumed, "nothing to resume: the process never ran");
+    }
+
+    fn moved_events(k: &Kit, task: &str) -> Vec<Value> {
+        let st = k.hub.lock();
+        st.store
+            .task_events(task)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == super::super::CHECKOUT_MOVED)
+            .map(|e| e.payload)
+            .collect()
+    }
+
+    #[test]
+    fn branch_switch_emits_checkout_moved() {
+        let k = Kit::new();
+        k.git(&["checkout", "-q", "-b", "feature/checkout"]);
+        let t = k.create_here(AgentKind::Claude).task;
+        k.hub.start_session(StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        k.emit(DriverEvent::Boot(BootState::Ready));
+        // The session start snapshots the checkout, once per task.
+        assert_eq!(k.kinds(&t.id).iter().filter(|e| *e == "checkout_snapshot").count(), 1);
+        assert!(!k.hub.get_task(&t.id).unwrap().checkout_moved);
+        // A turn that ends on the task's branch says nothing.
+        k.hook(&t.id, json!({"hook_event_name": "UserPromptSubmit", "prompt": "go"}));
+        k.hook(&t.id, json!({"hook_event_name": "Stop"}));
+        assert!(moved_events(&k, &t.id).is_empty());
+        // The person switches branch under the agent: the next turn end says so, once.
+        k.git(&["checkout", "-q", "-b", "other"]);
+        for _ in 0..2 {
+            k.hook(&t.id, json!({"hook_event_name": "UserPromptSubmit", "prompt": "more"}));
+            k.hook(&t.id, json!({"hook_event_name": "Stop"}));
+        }
+        let moved = moved_events(&k, &t.id);
+        assert_eq!(moved, vec![json!({"from": "feature/checkout", "to": "other", "moved": true})]);
+        assert!(k.hub.get_task(&t.id).unwrap().checkout_moved);
+        // Back on the task's branch: the flag clears.
+        k.git(&["checkout", "-q", "feature/checkout"]);
+        k.hook(&t.id, json!({"hook_event_name": "UserPromptSubmit", "prompt": "again"}));
+        k.hook(&t.id, json!({"hook_event_name": "Stop"}));
+        assert!(!k.hub.get_task(&t.id).unwrap().checkout_moved);
+        assert_eq!(moved_events(&k, &t.id).len(), 2);
+        // A manual start on a moved checkout only warns: it starts, flagged.
+        k.hub.stop(&t.id).unwrap();
+        k.git(&["checkout", "-q", "--detach"]);
+        k.hub.start_session(StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        let v = k.hub.get_task(&t.id).unwrap();
+        assert!(v.live && v.checkout_moved);
+        assert_eq!(moved_events(&k, &t.id).last().unwrap()["to"], Value::Null, "detached");
+        assert_eq!(k.kinds(&t.id).iter().filter(|e| *e == "checkout_snapshot").count(), 1, "snapshot taken once");
+    }
+
+    #[test]
+    fn a_codex_turn_end_in_place_checks_the_branch() {
+        let k = Kit::new();
+        let t = k.create_here(AgentKind::Codex).task;
+        k.hub.start_session(StartSession { task: t.id.clone(), prompt: None, attachments: Vec::new() }, false).unwrap();
+        k.emit(DriverEvent::Boot(BootState::Ready));
+        let turn = |to: Status, open: bool| DriverEvent::Status {
+            to,
+            cause: "codex:test".into(),
+            turn_open: open,
+            detail: None,
+        };
+        k.emit(turn(Status::Working, true));
+        k.git(&["checkout", "-q", "-b", "elsewhere"]);
+        k.emit(turn(Status::Idle, false));
+        assert_eq!(moved_events(&k, &t.id), vec![json!({"from": "trunk", "to": "elsewhere", "moved": true})]);
+        // A worktree task is never checked.
+        let w = k.started(AgentKind::Codex, "w").task;
+        k.emit(turn(Status::Working, true));
+        k.emit(turn(Status::Idle, false));
+        assert!(moved_events(&k, &w.id).is_empty());
     }
 }
