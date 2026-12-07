@@ -6,7 +6,7 @@ import type { TaskView } from "../lib/protocol";
 import { useNow } from "../lib/useNow";
 import { columnOf } from "../store/select";
 import type { FeedItem } from "../store/state";
-import { AutoModeBadge, StatusPill } from "./Badges";
+import { AutoModeBadge, InPlaceBadge, StatusPill } from "./Badges";
 import { DeleteTaskButton } from "./DeleteTask";
 import { useT } from "../lib/i18n";
 
@@ -43,6 +43,7 @@ export const WorkingRow = memo(function WorkingRow({ t, onOpen }: { t: TaskView;
       <span className="muted small">
         @{t.agent} · {elapsed(now - since)} · {rowStep(t, step)}
       </span>
+      <InPlaceBadge t={t} />
       <AutoModeBadge t={t} />
       <StatusPill column={col} />
       <DeleteTaskButton taskId={t.id} title={t.title} className="row-delete" />

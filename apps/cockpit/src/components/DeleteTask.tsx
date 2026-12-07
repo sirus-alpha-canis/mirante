@@ -1,7 +1,8 @@
 // Deleting a task: one confirm dialog, asked for from the task's Detail header, its row in
 // the task list, its Home card or row, and the command bar. The daemon's `task.archive`
 // does the work (the session stopped first, the worktree removed, the branch kept); a
-// worktree with uncommitted work is refused, and only then "Delete anyway" discards it.
+// worktree with uncommitted work is refused, and only then "Delete anyway" discards it. A task
+// that works in place never offers it: its folder, branch and changes are the person's.
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { shallow, useEnv, useLive, useSelect } from "../env";
 import { deleteTask, refusedForUncommitted } from "../lib/archive";
@@ -89,16 +90,17 @@ export function DeleteTaskDialog({ taskId, onClose, onDeleted }: { taskId: strin
   const anyLive = useMemo(() => !!task?.live || children.some((c) => c.live), [task, children]);
   if (!task || task.lifecycle === "archived") return null;
   const neverStarted = task.lifecycle === "created" && !task.live;
+  const inPlace = task.placement === "in_place";
   const run = async (force: boolean) => {
     if (inFlight.current || !live) return;
     inFlight.current = true;
     setBusy(true);
     setError(null);
     try {
-      await deleteTask(env, task, children, force);
+      await deleteTask(env, task, children, force && !inPlace);
       onDeleted(task.id);
     } catch (e) {
-      if (refusedForUncommitted(e)) setDirty(e instanceof Error ? e.message : String(e));
+      if (refusedForUncommitted(e) && !inPlace) setDirty(e instanceof Error ? e.message : String(e));
       else setError(e instanceof Error ? e.message : String(e));
     } finally {
       inFlight.current = false;
@@ -123,7 +125,11 @@ export function DeleteTaskDialog({ taskId, onClose, onDeleted }: { taskId: strin
       >
         <h2 id={`${id}-title`}>{t("delete.title")}</h2>
         <p id={`${id}-what`} className="small">
-          {neverStarted && children.length === 0 ? t("delete.whatNever", { title: task.title }) : t("delete.what", { title: task.title, branch: task.branch })}
+          {inPlace
+            ? t("delete.whatInPlace", { title: task.title })
+            : neverStarted && children.length === 0
+              ? t("delete.whatNever", { title: task.title })
+              : t("delete.what", { title: task.title, branch: task.branch })}
           {anyLive && ` ${t("delete.live")}`}
         </p>
         {children.length > 0 && (

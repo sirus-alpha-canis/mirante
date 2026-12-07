@@ -9,7 +9,7 @@ import type { FeedItem, State } from "../store/state";
 import { useDnaKey, useDnaRev } from "../lib/useDna";
 import { columnLabel, columnOf, type Column, pendingPerms, repoName, turnsEnded } from "../store/select";
 import { FeedLine } from "./AgentCard";
-import { StatusPill, TaskBadges } from "./Badges";
+import { InPlaceBadge, StatusPill, TaskBadges } from "./Badges";
 import { DiffTab } from "./DiffTab";
 import { ErrorRetry } from "./ErrorRetry";
 import { HibernateButton } from "./MemoryPanel";
@@ -40,6 +40,36 @@ const TABS = ["Steps", "Terminal", "Diff", "Memory"] as const;
 export type Tab = (typeof TABS)[number];
 
 const NO_FEED: FeedItem[] = [];
+
+const MOVED_KEYS = new Set<string>(["feed.checkoutMoved", "feed.checkoutDetached"]);
+
+/** Where the newest `checkout_moved` event said the checkout went (from the task's feed). */
+function movedTo(feed: FeedItem[] | undefined): { to: string | null } | null {
+  for (let i = (feed?.length ?? 0) - 1; i >= 0; i--) {
+    const m = feed![i].msg;
+    if (m && MOVED_KEYS.has(m.key)) return { to: m.key === "feed.checkoutMoved" ? String(m.params?.to ?? "") : null };
+  }
+  return null;
+}
+
+/** In place: someone switched the checkout's branch under the agent. An amber note that says
+ * what moved and what it means (auto-resume stops until it is back). */
+function CheckoutMoved({ t }: { t: TaskView }) {
+  const tt = useT();
+  const id = t.id;
+  const seen = useSelect(useCallback((s: State) => movedTo(s.feed[id]), [id]), shallow);
+  const from = t.branch;
+  const what = !seen
+    ? tt("place.movedOff", { from })
+    : seen.to === null
+      ? tt("place.movedDetached", { from })
+      : tt("place.moved", { from, to: seen.to });
+  return (
+    <p className="checkout-moved small" role="status" aria-label={tt("place.movedLabel")}>
+      {what} {tt("place.movedWhat", { from })}
+    </p>
+  );
+}
 
 /** The task list's filters: one column, or everything not archived. */
 type Filter = "needs_you" | "working" | "review" | "all";
@@ -128,6 +158,7 @@ const TaskList = memo(function TaskList({ selected, onSelect }: { selected: stri
                       <span className="chip-title">{t.title}</span>
                       <span className="muted small">
                         @{t.agent} · {t.branch}
+                        {t.placement === "in_place" && ` · ${tt("place.inPlaceTag")}`}
                       </span>
                     </button>
                     <DeleteTaskButton taskId={t.id} title={t.title} />
@@ -539,6 +570,7 @@ export function Detail({
               {t.title}
             </h1>
             <TaskBadges t={t} />
+            <InPlaceBadge t={t} full />
             {t.repos && t.repos.length > 0 && (
               <span className="detail-repos small muted" aria-label={tt("detail.repos")} title={t.workspace_path ?? undefined}>
                 {repoName(t.group_path ?? "")}: {t.repos.map((r) => r.name).join(", ")}
@@ -562,6 +594,7 @@ export function Detail({
             </button>
             <Actions key={t.id} t={t} />
           </header>
+          {t.checkout_moved && <CheckoutMoved t={t} />}
           {threadError && (
             <p className="error small" role="alert">
               {threadError}{" "}

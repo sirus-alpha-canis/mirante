@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useBoot, useEnv } from "../env";
-import { M, type TaskDiff } from "../lib/protocol";
+import { type DiffScope, M, type TaskDiff } from "../lib/protocol";
 
 export type DiffState = { state: "loading" } | { state: "ready"; diff: TaskDiff } | { state: "error"; error: string };
 
@@ -9,7 +9,8 @@ export type DiffState = { state: "loading" } | { state: "ready"; diff: TaskDiff 
 export const DIFF_CACHE_MAX = 32;
 const cache = new Map<string, TaskDiff>();
 
-const cacheKey = (taskId: string, version: number, boot: string | null) => `${boot ?? ""}\u0000${taskId}\u0000${version}`;
+const cacheKey = (taskId: string, version: number, boot: string | null, scope?: DiffScope) =>
+  `${boot ?? ""}\u0000${taskId}\u0000${version}\u0000${scope ?? ""}`;
 
 function remember(key: string, diff: TaskDiff) {
   cache.delete(key);
@@ -30,10 +31,10 @@ export function clearDiffCache(): void {
  * last diff stays up; another task starts at "loading", so one task's diff is never shown
  * under another.
  */
-export function useDiff(taskId: string, version: number, revalidate = false): DiffState & { retry(): void } {
+export function useDiff(taskId: string, version: number, revalidate = false, scope?: DiffScope): DiffState & { retry(): void } {
   const { rpc } = useEnv();
   const boot = useBoot();
-  const key = cacheKey(taskId, version, boot);
+  const key = cacheKey(taskId, version, boot, scope);
   const [nonce, setNonce] = useState(0);
   const [s, setS] = useState<{ taskId: string; diff: DiffState }>(() => {
     const hit = cache.get(key);
@@ -44,7 +45,7 @@ export function useDiff(taskId: string, version: number, revalidate = false): Di
     if (hit) setS((cur) => (cur.taskId === taskId && cur.diff.state === "ready" && cur.diff.diff === hit ? cur : { taskId, diff: { state: "ready", diff: hit } }));
     if (hit && !revalidate && nonce === 0) return;
     let live = true;
-    rpc<TaskDiff>(M.taskDiff, { task: taskId })
+    rpc<TaskDiff>(M.taskDiff, scope ? { task: taskId, scope } : { task: taskId })
       .then((diff) => {
         remember(key, diff);
         if (live) setS({ taskId, diff: { state: "ready", diff } });
@@ -53,7 +54,7 @@ export function useDiff(taskId: string, version: number, revalidate = false): Di
     return () => {
       live = false;
     };
-  }, [rpc, taskId, key, revalidate, nonce]);
+  }, [rpc, taskId, scope, key, revalidate, nonce]);
   const retry = useCallback(() => setNonce((n) => n + 1), []);
   const shown: DiffState = s.taskId === taskId ? s.diff : { state: "loading" };
   return { ...shown, retry } as DiffState & { retry(): void };

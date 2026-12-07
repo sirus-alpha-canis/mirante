@@ -342,6 +342,12 @@ export function feedItem(e: DaemonEvent): FeedItem | null {
       return sys("feed.subagentNotified");
     case "session.auto_resumed":
       return sys("feed.autoResumed");
+    case "checkout_moved":
+      // In place: someone switched the checkout's branch under the agent (or back).
+      if (p.moved !== true) return sys("feed.checkoutBack", { from: str(p.from) });
+      return p.to == null
+        ? sys("feed.checkoutDetached", { from: str(p.from) }, true)
+        : sys("feed.checkoutMoved", { from: str(p.from), to: str(p.to) }, true);
     case "session.auto_resume_skipped":
       return sys("feed.autoResumeSkipped", { reason: str(p.reason) });
     case "session.auto_resume_failed":
@@ -507,6 +513,8 @@ function taskEffect(tasks: Record<string, TaskView>, e: DaemonEvent): Record<str
       return put({ queued: t.queued + 1 });
     case "task_updated":
       return put({ goal: str(p.goal), notes: str(p.notes) });
+    case "checkout_moved":
+      return put({ checkout_moved: p.moved === true });
     default:
       return tasks;
   }

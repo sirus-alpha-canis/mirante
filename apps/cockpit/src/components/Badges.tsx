@@ -1,5 +1,6 @@
 import type { TaskView } from "../lib/protocol";
 import { agentModeLabel } from "../lib/labels";
+import { shortPath } from "../lib/paths";
 import { isHibernated } from "../lib/memguard";
 import { type Column, columnLabel } from "../store/select";
 import { t as tr, useT } from "../lib/i18n";
@@ -25,6 +26,19 @@ export function AutoModeBadge({ t }: { t: TaskView }) {
       title={`${tt(edits ? "badge.editsTitle" : "badge.autoTitle")} ${manualModeHint()}`}
     >
       {tt(edits ? "badge.editsOn" : "badge.autoOn")}
+    </span>
+  );
+}
+
+/** A task that works in the person's own checkout: "in place · ~/src/web-shop" (`full`), or
+ * just "in place" (a row or card). Nothing for a worktree task. */
+export function InPlaceBadge({ t, full = false }: { t: TaskView; full?: boolean }) {
+  const tt = useT();
+  if (t.placement !== "in_place") return null;
+  const title = tt("place.inPlaceBadgeTitle", { path: t.worktree_path });
+  return (
+    <span className="tag tag-place" title={title}>
+      {full ? tt("place.inPlaceBadge", { path: shortPath(t.worktree_path) }) : tt("place.inPlaceTag")}
     </span>
   );
 }

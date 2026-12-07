@@ -1,10 +1,10 @@
 import { memo, useMemo, useState } from "react";
-import { useEnv } from "../env";
+import { useEnv, useSelect } from "../env";
 import { DiffCounts } from "./DoneCard";
 import { ErrorRetry } from "./ErrorRetry";
 import { useT } from "../lib/i18n";
 import { useDiff } from "./useDiff";
-import type { TaskDiff } from "../lib/protocol";
+import type { DiffScope, TaskDiff } from "../lib/protocol";
 
 function lineClass(l: string): string {
   if (l.startsWith("+++") || l.startsWith("---") || l.startsWith("diff ") || l.startsWith("index ")) return "d-meta";
@@ -33,9 +33,41 @@ const Patch = memo(function Patch({ patch }: { patch: string }) {
   );
 });
 
-export function DiffTab({ taskId, version }: { taskId: string; version: number }) {
+const SCOPES: { id: DiffScope; label: "diff.uncommitted" | "diff.sinceStart" }[] = [
+  { id: "uncommitted", label: "diff.uncommitted" },
+  { id: "since_start", label: "diff.sinceStart" },
+];
+
+/** In place: what is uncommitted in the checkout (the default), or only what changed since the
+ * task started (what was already there stays out). */
+function ScopeToggle({ scope, onScope }: { scope: DiffScope; onScope(s: DiffScope): void }) {
   const t = useT();
-  const d = useDiff(taskId, version, true);
+  return (
+    <div className="seg diff-scope" role="group" aria-label={t("diff.scope")}>
+      {SCOPES.map((s) => (
+        <button key={s.id} type="button" className="btn btn-small" aria-pressed={scope === s.id} onClick={() => onScope(s.id)}>
+          {t(s.label)}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function DiffTab({ taskId, version }: { taskId: string; version: number }) {
+  const inPlace = useSelect((s) => s.tasks[taskId]?.placement === "in_place");
+  const [scope, setScope] = useState<DiffScope>("uncommitted");
+  const toggle = inPlace && <ScopeToggle scope={scope} onScope={setScope} />;
+  return (
+    <>
+      {toggle}
+      <DiffView taskId={taskId} version={version} scope={inPlace ? scope : undefined} />
+    </>
+  );
+}
+
+function DiffView({ taskId, version, scope }: { taskId: string; version: number; scope?: DiffScope }) {
+  const t = useT();
+  const d = useDiff(taskId, version, true, scope);
   if (d.state === "loading") return <p className="muted">{t("diff.reading")}</p>;
   if (d.state === "error") return <ErrorRetry text={t("diff.unavailable", { error: d.error })} onRetry={d.retry} />;
   const { diff } = d;
@@ -85,7 +117,8 @@ function DiffBody({ diff, name }: { diff: TaskDiff; name?: string }) {
           diff={diff}
           against={
             <>
-              {t("diff.against")} <code>{diff.base}</code> ({diff.merge_base.slice(0, 8)})
+              {t("diff.against")} <code>{diff.base}</code>
+              {diff.merge_base && ` (${diff.merge_base.slice(0, 8)})`}
             </>
           }
         />

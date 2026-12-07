@@ -7,7 +7,7 @@ import type { TaskView } from "../lib/protocol";
 import { columnOf, pendingPerms, turnsEnded } from "../store/select";
 import { feedText, type FeedItem } from "../store/state";
 import { useT } from "../lib/i18n";
-import { AutoModeBadge, StatusPill } from "./Badges";
+import { AutoModeBadge, InPlaceBadge, StatusPill } from "./Badges";
 import { DeleteTaskButton } from "./DeleteTask";
 import { DoneCard } from "./DoneCard";
 import { LastAnswer } from "./LastAnswer";
@@ -113,6 +113,7 @@ export const AgentCard = memo(function AgentCard({
       <div className="card-meta">
         <ProjectChip path={t.repo_path} />
         <span className={`agent agent-${t.agent}`}>@{t.agent}</span>
+        <InPlaceBadge t={t} />
         {mode && (
           <span className="tag" title={mode.title}>
             {mode.text}

@@ -1399,3 +1399,12 @@ describe("where a dispatched task runs", () => {
     expect(where()).not.toHaveTextContent("Suggested");
   });
 });
+
+describe("Home: tasks that work in place", () => {
+  it("cards and rows carry a small in-place marker", () => {
+    setup({}, [task("a", { status: "working", placement: "in_place" }), task("b", { status: "idle", placement: "in_place" }), task("c", { status: "working" })]);
+    expect(within(screen.getByRole("article", { name: /feat\/a/ })).getByText("in place")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: /feat\/b/ })).getByText("in place")).toBeInTheDocument();
+    expect(within(screen.getByRole("article", { name: /feat\/c/ })).queryByText("in place")).toBeNull();
+  });
+});

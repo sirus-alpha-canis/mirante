@@ -915,3 +915,51 @@ describe("Detail: threads", () => {
     await waitFor(() => expect(document.activeElement).toBe(document.getElementById("msg-th")));
   });
 });
+
+describe("Detail: a task that works in place", () => {
+  const inPlace = (over: Partial<TaskView> = {}) =>
+    task("a", { placement: "in_place", repo_path: "/Users/me/src/web-shop", worktree_path: "/Users/me/src/web-shop", branch: "feature/checkout", ...over });
+
+  it("the header says in place, with the checkout's short path", () => {
+    const h = makeEnv();
+    h.load([inPlace()]);
+    renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} />);
+    const badge = screen.getByText("in place · ~/src/web-shop");
+    expect(badge).toHaveAttribute("title", expect.stringContaining("/Users/me/src/web-shop"));
+    // The task list's row says so too.
+    expect(within(screen.getByRole("navigation", { name: "Tasks" })).getByText(/in place/)).toBeInTheDocument();
+  });
+
+  it("a checkout that moved shows an amber banner naming where it went", () => {
+    const h = makeEnv();
+    h.load([inPlace()], [ev(1, "a", "checkout_moved", { from: "feature/checkout", to: "main", moved: true })]);
+    renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} />);
+    const banner = screen.getByRole("status", { name: "Checkout moved" });
+    expect(banner).toHaveClass("checkout-moved");
+    expect(banner).toHaveTextContent("The checkout moved from feature/checkout to main.");
+    expect(banner).toHaveTextContent("Auto-resume is off until it is back on feature/checkout.");
+  });
+
+  it("the checkout coming back clears the banner; a detached HEAD is named as such", () => {
+    const h = makeEnv();
+    h.load([inPlace()], [ev(1, "a", "checkout_moved", { from: "feature/checkout", to: null, moved: true })]);
+    renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} />);
+    expect(screen.getByRole("status", { name: "Checkout moved" })).toHaveTextContent("The checkout left feature/checkout for a detached HEAD.");
+    act(() => h.env.cockpit.dispatch({ type: "event", event: ev(2, "a", "checkout_moved", { from: "feature/checkout", to: "feature/checkout", moved: false }) }));
+    expect(screen.queryByRole("status", { name: "Checkout moved" })).toBeNull();
+  });
+
+  it("Delete says the folder, branch and changes stay, and never offers Delete anyway", async () => {
+    const h = makeEnv({ "task.archive": rpcError(RpcCode.UNCOMMITTED, "uncommitted: a.ts") });
+    h.load([inPlace({ live: false })]);
+    renderWith(h.env, <Detail taskId="a" onSelect={vi.fn()} />);
+    await userEvent.click(screen.getByRole("button", { name: "Delete task" }));
+    const box = screen.getByRole("alertdialog", { name: "Delete task?" });
+    expect(box).toHaveTextContent("The folder, branch and changes stay; only the task and its session go.");
+    expect(box).not.toHaveTextContent("worktree is deleted");
+    await userEvent.click(within(box).getByRole("button", { name: "Delete task" }));
+    await waitFor(() => expect(within(box).getByRole("alert")).toHaveTextContent("uncommitted: a.ts"));
+    expect(within(box).queryByRole("button", { name: "Delete anyway" })).toBeNull();
+    expect(h.calls.filter((c) => c[0] === "task.archive")).toEqual([["task.archive", { task: "a", stop: true }]]);
+  });
+});

@@ -121,3 +121,35 @@ describe("DiffTab and DoneCard", () => {
     expect(screen.getByRole("navigation", { name: "Repositories" })).toHaveTextContent("web-shopapi-gateway");
   });
 });
+
+describe("DiffTab in place", () => {
+  it("an in-place task shows Uncommitted first, and Since task start one click away", async () => {
+    const h = makeEnv({
+      "task.diff": (p: Record<string, unknown>) =>
+        p.scope === "since_start"
+          ? { ...diff, base: "task start", merge_base: "", files: [{ path: "src/new.ts", added: 2, removed: 0 }] }
+          : { ...diff, base: "HEAD", untracked: ["notes.md"] },
+    });
+    h.load([task("a", { placement: "in_place" })]);
+    renderWith(h.env, <DiffTab taskId="a" version={1} />);
+    const scope = screen.getByRole("group", { name: "Changes to show" });
+    expect(await screen.findByText("src/a.ts")).toBeInTheDocument();
+    expect(h.calls.filter(([m]) => m === "task.diff")).toEqual([["task.diff", { task: "a", scope: "uncommitted" }]]);
+    expect(screen.getByRole("button", { name: "Uncommitted" })).toHaveAttribute("aria-pressed", "true");
+    await userEvent.click(screen.getByRole("button", { name: "Since task start" }));
+    expect(await screen.findByText("src/new.ts")).toBeInTheDocument();
+    expect(scope).toBeInTheDocument();
+    expect(h.calls.filter(([m]) => m === "task.diff").at(-1)).toEqual(["task.diff", { task: "a", scope: "since_start" }]);
+    expect(screen.getByText("task start")).toBeInTheDocument();
+    expect(screen.queryByText("()")).toBeNull();
+  });
+
+  it("a worktree task has no scope toggle and sends no scope", async () => {
+    const h = makeEnv({ "task.diff": diff });
+    h.load([task("a")]);
+    renderWith(h.env, <DiffTab taskId="a" version={1} />);
+    await screen.findByText("src/a.ts");
+    expect(screen.queryByRole("group", { name: "Changes to show" })).toBeNull();
+    expect(h.calls.filter(([m]) => m === "task.diff")).toEqual([["task.diff", { task: "a" }]]);
+  });
+});

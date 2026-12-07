@@ -512,3 +512,17 @@ describe("no-op updates keep the state (nothing re-renders)", () => {
     expect(reduce(s, { type: "history", taskId: "t1", events })).toBe(s);
   });
 });
+
+describe("in place: checkout_moved", () => {
+  it("sets the task's flag and adds a warning line; coming back clears it with a note", () => {
+    let s = connected(initialState, [task("t1", { placement: "in_place", branch: "feature/checkout" })]);
+    s = reduce(s, { type: "event", event: ev(6, "t1", "checkout_moved", { from: "feature/checkout", to: "main", moved: true }) });
+    expect(s.tasks.t1.checkout_moved).toBe(true);
+    expect(s.feed.t1.at(-1)).toMatchObject({ kind: "system", text: "the checkout moved from feature/checkout to main", warn: true });
+    s = reduce(s, { type: "event", event: ev(7, "t1", "checkout_moved", { from: "feature/checkout", to: "feature/checkout", moved: false }) });
+    expect(s.tasks.t1.checkout_moved).toBe(false);
+    expect(s.feed.t1.at(-1)).toMatchObject({ text: "the checkout is back on feature/checkout" });
+    expect(s.feed.t1.at(-1)).not.toHaveProperty("warn");
+    expect(feedItem(ev(8, "t1", "checkout_moved", { from: "x", to: null, moved: true }))?.text).toBe("the checkout left x for a detached HEAD");
+  });
+});

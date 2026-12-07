@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { detectPaths, fileUrlTarget, toWorktreeRel } from "./paths";
+import { detectPaths, fileUrlTarget, shortPath, toWorktreeRel } from "./paths";
 
 const single = { worktree_path: "/Users/me/.mirante/worktrees/shop/feat-a" };
 const ws = {
@@ -68,5 +68,14 @@ describe("fileUrlTarget", () => {
     expect(fileUrlTarget("file:///tmp/w/a.ts:12")).toEqual({ path: "/tmp/w/a.ts", line: 12 });
     expect(fileUrlTarget("file://evil.example/tmp/a.ts")).toBe("other-host");
     expect(fileUrlTarget("https://github.com/x")).toBeNull();
+  });
+});
+
+describe("shortPath", () => {
+  it("shows a home folder as ~", () => {
+    expect(shortPath("/Users/me/src/web-shop")).toBe("~/src/web-shop");
+    expect(shortPath("/home/me/src/web-shop/")).toBe("~/src/web-shop");
+    expect(shortPath("/Users/me")).toBe("~");
+    expect(shortPath("/opt/src/web-shop")).toBe("/opt/src/web-shop");
   });
 });

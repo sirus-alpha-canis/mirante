@@ -115,3 +115,10 @@ export function fileUrlTarget(uri: string): { path: string; line?: number } | "o
   }
   return line ? { path, line } : { path };
 }
+
+/** A path for a label: the home folder (`/Users/<name>`, `/home/<name>`) as "~", no trailing
+ * "/". The full path goes in a title beside it. */
+export function shortPath(p: string): string {
+  const trimmed = p.length > 1 ? p.replace(/\/+$/, "") : p;
+  return trimmed.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");
+}
