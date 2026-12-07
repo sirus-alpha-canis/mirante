@@ -427,15 +427,19 @@ repository; a folder of repositories and a fan-out always get new worktrees).
   pick: the checkout's current branch (by name) or its default branch. Your checkout is
   untouched; the base is kept with the task, and **Diff** compares against it.
 - **Work in place.** The agent runs in your checkout itself, on its current branch, with
-  its uncommitted changes. The chip suggests it when the checkout looks like work in
-  progress, and says why ("on feature/checkout with 392 uncommitted files"). It is not
+  its uncommitted changes. The chip stays on New worktree until you pick; when the checkout
+  looks like work in progress it highlights Work in place and says why ("on
+  feature/checkout with 392 uncommitted files"). Your pick sticks for that repo. It is not
   offered on a detached HEAD, or while another task works in that checkout (it names that
   task).
   - Creating the task writes nothing to git. Deleting it never touches the folder, the
     branch or the changes: only the task and its session go (there is no "Delete anyway").
   - **Diff** shows **Uncommitted** (the working tree against HEAD, untracked files
     included) or **Since task start**: Mirante snapshots the working tree when the task's
-    session first starts, so what was already there stays out.
+    session first starts, so what was already there stays out. The snapshot's objects live
+    under `~/.mirante/tmp/snapshots/`, never in your repository. If that first snapshot
+    fails, **Since task start** says so for good (Uncommitted still works). Submodules are
+    not recursed: a submodule's own uncommitted changes do not show.
   - One task per checkout at a time. Your own edits there are not prevented; "Since task
     start" helps tell them apart.
   - If the checkout moves to another branch under the agent (you switch it in a terminal),
@@ -444,7 +448,9 @@ repository; a folder of repositories and a fan-out always get new worktrees).
     branch") until it is back.
   - No auto-approval: Claude starts in manual mode (with a deny rule for the checkout's
     `.mirante/` memory), Codex keeps its usual sandbox and asks for anything beyond it. It
-    is the same as starting `claude` or `codex` there by hand.
+    is the same as starting `claude` or `codex` there by hand. Codex's sandbox cannot deny
+    `.mirante/`, so picking in place for Codex on a checkout with repo memory shows a
+    warning; notes an agent writes there show as unreviewed.
 
 CLI: `mirante new <repo> --here "<goal>"` works in place. It refuses `--branch`, `--base`,
 `--repos`, `--all`, `--group` and `--trust`. `mirante ls` shows `(in place · <folder>)`

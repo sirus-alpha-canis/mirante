@@ -77,15 +77,24 @@ no window of its own). Keep `mirante watch` open in a terminal the first day to 
 On a throwaway clone first. Have it on a feature branch with a few uncommitted and
 untracked files, and note `git status` before you start.
 
-- [ ] Write a goal with that repo selected: **Where** shows under the field with **Work in
-      place** pressed and "Suggested: on <branch> with N uncommitted files" (N = changed +
-      untracked, as `git status --short | wc -l`).
+- [ ] Write a goal with that repo selected: **Where** shows under the field with **New
+      worktree** pressed, **Work in place** outlined and "Suggested: on <branch> with N
+      uncommitted files" (N = changed + untracked, as `git status --short | wc -l`). Pressing
+      Enter right away makes a new worktree; click **Work in place** to work in place. Switch
+      to another repo and back: your pick is still there.
 - [ ] Dispatch in place: the card appears; Detail's header says "in place · ~/…" (the full
       path on hover); Home's card and the task list say "in place". `git worktree list` shows
       no new worktree, and the agent's cwd is the checkout.
 - [ ] Claude starts in manual mode; its first edit asks you. Codex shows its usual sandbox.
 - [ ] Diff: **Uncommitted** matches `git diff HEAD` plus the untracked files; **Since task
       start** shows only what the agent changed (your earlier files stay out).
+      `find .git/objects -type f | wc -l` is the same before and after viewing it; the
+      objects are under `$MIRANTE_HOME/tmp/snapshots/<task>/` and go when the task is deleted.
+- [ ] With `.mirante/` in the checkout, pick **@codex** and **Work in place**: a warning says
+      Codex can write that memory without asking. A note edited by hand there shows as
+      unreviewed in Memory.
+- [ ] Side pane **+ → File…** on an in-place task opens a file of the checkout; `.env` stays
+      hidden until revealed.
 - [ ] Write a goal again for the same repo: **Work in place** is disabled and names the task
       that holds the checkout; dispatching makes a new worktree.
 - [ ] **New worktree** with the base dropdown: it lists the current branch (default) and the

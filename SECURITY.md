@@ -41,10 +41,17 @@ defends, and what it cannot:
   worse than starting `claude` or `codex` there by hand, and nothing auto-approves: trust is
   refused for such a task, Claude starts in manual mode (and may not write the checkout's
   `.mirante/` memory), Codex keeps its sandbox and asks for anything beyond it.
+  - Repo memory: Claude's deny rule names the checkout as given and as the filesystem
+    spells it; on a case-insensitive volume a write spelled differently (`.MIRANTE/`) is not
+    matched. Codex's `workspace-write` sandbox has no per-path deny, so a Codex task in
+    place can write `.mirante/`: the cockpit warns before sending one and the task records
+    it. Either way, a note an agent writes by hand is never taken as reviewed: it shows as
+    unreviewed until a person accepts its exact content.
   - One in-place task per checkout: a unique index in the daemon's SQLite store holds the
     lock across restarts, and a second task is refused, naming the first.
   - The path is realpathed and must be the git top level, outside `~/.mirante`, the
-    worktrees root, `$HOME` and `/`; it is checked again at every access.
+    worktrees root, `$HOME` and `/`, and must not hold `~/.mirante` or the worktrees root;
+    it is checked again at every access, and again after a diff or file read returns.
   - Deleting or recovering such a task never removes the folder, the branch or the changes.
   - A branch switch under the agent is flagged, and auto-resume stops until it is back.
   - The person's concurrent edits are not prevented; the "since task start" diff tells them
@@ -57,6 +64,8 @@ defends, and what it cannot:
     Git LFS or git-crypt file is hashed as stored on disk. If the snapshot before the
     task's first session fails, the task says so and "since task start" stays off for it
     (a later snapshot would hide what the first session changed); Uncommitted still works.
+  - Known limit: submodules are not recursed. A submodule's own uncommitted changes do not
+    show in either diff scope (only a moved submodule commit does).
   - **Residual risk:** an in-place agent is recognised by its process tree, tty and
     environment markers. There is no cwd fallback for a person's checkout (so the person's
     own terminal there stays a person), so an agent that scrubs its environment and escapes

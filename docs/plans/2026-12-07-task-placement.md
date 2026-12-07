@@ -142,6 +142,52 @@ The cockpit preselects in place when the checkout looks like work in progress.
 - [x] C1 README (in place), SECURITY.md (notes), `docs/dogfood/cockpit.md` steps, CHANGELOG Unreleased.
   - *As built:* README: a **Where** line in the app's Dispatch bullet, `mirante new . --here` in the CLI block, a new "Where a task runs" section (both places, the in-place rules, the CLI) and an in-place bullet in the Security model. SECURITY.md: a "Working in place is the person's choice" bullet (nothing auto-approves, the lock, realpath checks, delete/recovery, branch switch, concurrent edits, the residual identity risk). `docs/dogfood/cockpit.md`: "Where a task runs (in place)" steps under B. CHANGELOG Unreleased: Added / Changed / Security.
 
+## As built — review fixes (2026-12-07)
+A security review of "work in place" found six issues and some minor ones; each was
+checked against the code first, then fixed test-first.
+1. **A failed first snapshot was only logged** (`prepare_in_place`), so the next start took
+   a "first" snapshot that hid session 1's edits. Now a failure records
+   `checkout_snapshot_failed {error}` and `since_start` refuses with that reason (the Diff
+   tab shows it; Uncommitted still works). No "first" snapshot is ever taken once a task has
+   a `session_launch` or a failure. Tests: `a_failed_first_snapshot_is_recorded_and_never_taken_later`,
+   `no_first_snapshot_after_a_session_already_ran`; cockpit: the DiffTab refusal test.
+2. **Snapshots wrote loose objects into the person's `.git/objects`, with no time limit.**
+   `Git::object_store(objects, alternate)` sets `GIT_OBJECT_DIRECTORY` to
+   `<home>/tmp/snapshots/<task>/objects` (made 0700 by descriptors) and
+   `GIT_ALTERNATE_OBJECT_DIRECTORIES` to the repository's objects (C-quoted); `index_file`
+   adds `core.splitIndex=false` / `core.untrackedCache=false`. The since-start diff reads
+   through the same store. Each git run uses `output_timeout(git_read_limit)`. The "now"
+   tree is computed once per view; a short cache was tried and dropped (a view right after a
+   turn end came back stale). The folder is removed on archive and at recovery. The hardened
+   `Git::new` flags stay (no hooks, fsmonitor or filters), so LFS / git-crypt files are hashed
+   as stored. Tests: `an_object_store_writes_outside_the_repository` (core),
+   `since_start_hides_preexisting_changes` (repo objects unchanged, snapshot folder gone after
+   archive).
+3. **A checkout holding Mirante's home or worktrees root was accepted.** `in_place_checkout`
+   and the hub's `in_place_outside_mirante` (used by `task_dir`) also refuse `root` / home
+   starting with the checkout (raw and canonical). Tests:
+   `in_place_refuses_a_checkout_that_holds_mirante`, `in_place_refused_where_the_checkout_holds_mirante`.
+4. **Codex in place can write `.mirante/`.** Codex's `workspace-write` has no per-path deny
+   that we know of (Mirante passes it a sandbox mode; its writable-roots setting only adds
+   roots, it cannot carve one out; not re-checked against a live Codex here), so: `repo.state.mirante_memory`;
+   the composer warns when Codex + in place + `.mirante/`; `create_in_place` records
+   `in_place_memory_writable`. Verified that hand-written notes stay unreviewed (the review
+   ledger is by content hash): `in_place_agent_memory_edits_surface_as_unreviewed`,
+   `codex_in_place_on_a_checkout_with_memory_is_recorded`, and the composer test.
+5. **`task.file` failed (`OutsideRoot`) in place.** `resolve_file` starts the descriptor walk
+   at the checked `task_dir` (same symlink/`.git`/secret rules) and re-checks the checkout
+   after the read. Test: `task_file_of_an_in_place_task_reads_the_checkout`.
+6. **The composer flipped to in place ~150 ms after typing.** The default is always New
+   worktree; the suggestion outlines **Work in place** with its reason; picks are kept per
+   repo. Tests: four in Home.test.tsx ("where a dispatched task runs").
+- Minor: `create_in_place` needs an absolute `repo`; the Claude deny rule also names the
+  realpath (the on-disk case), with a note that a differently cased spelling is not matched
+  on a case-insensitive volume (the review ledger is the backstop); a `CheckoutHeld` caught
+  by the index looks up and names the holder (else "another in-place task"); in-place diffs
+  and file reads re-check `task_dir` after git returns and drop the result if it changed.
+- Known limit, documented (README, SECURITY.md): submodules are not recursed, so a
+  submodule's own uncommitted changes do not show in either scope.
+
 ## Out of scope (v1)
 - Per-repo in place inside workspace tasks.
 - Carrying uncommitted work into a new worktree.
