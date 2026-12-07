@@ -678,6 +678,7 @@ fn memory_enable_ls_accept_round_trip_through_the_daemon() {
         base: None,
         goal: "g".into(),
         title: None,
+        place: Default::default(),
     };
     let t: TaskView = env.client().call(method::TASK_CREATE, create).unwrap();
     env.commit(Path::new(&t.task.worktree_path), "src/a.rs", "fn spool() {\n    write();\n}\n");
@@ -763,6 +764,7 @@ fn memory_review_from_an_agent_is_refused_before_the_prompt() {
         base: None,
         goal: "g".into(),
         title: None,
+        place: Default::default(),
     };
     let t: TaskView = env.client().call(method::TASK_CREATE, create).unwrap();
     env.commit(Path::new(&t.task.worktree_path), "src/a.rs", "fn spool() {}\n");
@@ -820,6 +822,7 @@ fn an_agent_tree_reaches_its_memory_server_but_no_lifecycle_method() {
         base: None,
         goal: "g".into(),
         title: None,
+        place: Default::default(),
     };
     let t: TaskView = env.client().call(method::TASK_CREATE, create).unwrap();
     env.commit(Path::new(&t.task.worktree_path), "src/a.rs", "fn spool() {\n    write();\n}\n");
@@ -894,6 +897,7 @@ fn an_agent_proposes_a_skill_through_the_skills_server() {
         base: None,
         goal: "g".into(),
         title: None,
+        place: Default::default(),
     };
     let t: TaskView = env.client().call(method::TASK_CREATE, create("agent")).unwrap();
     let other: TaskView = env.client().call(method::TASK_CREATE, create("other")).unwrap();
@@ -1078,6 +1082,7 @@ fn skills_tenant_and_mine_follow_the_pinned_origin() {
         base: None,
         goal: "g".into(),
         title: None,
+        place: Default::default(),
     };
     let _: TaskView = env.client().call(method::TASK_CREATE, create).unwrap();
     let learn = SkillLearn { tenant: "github.com/acme".into(), enabled: true };
@@ -1524,6 +1529,7 @@ fn spawn_parent(env: &Env, branch: &str) -> TaskView {
         base: None,
         goal: "split the work".into(),
         title: None,
+        place: Default::default(),
     };
     env.client().call(method::TASK_CREATE, create).unwrap()
 }

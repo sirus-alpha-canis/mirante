@@ -1043,6 +1043,7 @@ fn run(cmd: Cmd) -> Res {
                     base: None,
                     goal: goal.clone(),
                     title: None,
+                    place: Default::default(),
                 };
                 match c.call::<TaskView>(method::TASK_CREATE, p) {
                     Ok(v) => {
@@ -1093,6 +1094,7 @@ fn run(cmd: Cmd) -> Res {
                     base,
                     goal: goal.clone(),
                     title,
+                    place: Default::default(),
                 },
             )?;
             println!("created {} on {} ({})", render::short(&v.task.id), v.task.branch, v.task.cwd());
@@ -1120,6 +1122,7 @@ fn run(cmd: Cmd) -> Res {
                 base,
                 goal: goal.clone(),
                 title: title.clone(),
+                place: Default::default(),
             };
             // The branches already used where this task goes: its repo, or (across a folder)
             // each picked repo and the folder's other tasks.

@@ -899,6 +899,7 @@ mod tests {
             orchestration: false,
             orchestrator_live: None,
             spawn_pending: 0,
+            checkout_moved: false,
         }
     }
 

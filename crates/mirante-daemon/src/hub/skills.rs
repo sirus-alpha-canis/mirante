@@ -1781,6 +1781,7 @@ pub(crate) mod tests {
             base: None,
             goal: goal.into(),
             title: None,
+            place: Default::default(),
         };
         k.hub.create_task_from(caller, p).unwrap().task
     }
@@ -1891,6 +1892,7 @@ pub(crate) mod tests {
             base: None,
             goal: "g".into(),
             title: None,
+            place: Default::default(),
         };
         let v = k.hub.create_task_from(&Caller::Person, p).unwrap();
         let o = v.origin.clone().expect("task.create returns the origin");
@@ -2796,6 +2798,7 @@ pub(crate) mod tests {
             base: None,
             goal: goal.into(),
             title: None,
+            place: Default::default(),
         };
         k.hub.create_task(p).unwrap().task
     }

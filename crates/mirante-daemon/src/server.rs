@@ -588,6 +588,7 @@ mod tests {
                     base: None,
                     goal: "g".into(),
                     title: Some("Via RPC".into()),
+                    place: Default::default(),
                 },
             )
             .unwrap();

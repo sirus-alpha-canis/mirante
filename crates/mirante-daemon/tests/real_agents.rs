@@ -81,6 +81,7 @@ impl Rig {
                 base: None,
                 goal: goal.into(),
                 title: None,
+                place: Default::default(),
             })
             .unwrap();
         v.task.id

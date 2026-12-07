@@ -72,6 +72,8 @@ pub const ACCESS: &[(&str, Access)] = &[
     (method::DAEMON_KILL_ORPHAN, Access::Person),
     (method::DAEMON_SETTINGS, Access::Person),
     (method::REPO_FILES, Access::Person),
+    // A checkout's branch and uncommitted counts, and which in-place task holds it.
+    (method::REPO_STATE, Access::Person),
     // A task's worktree files and their contents (the cockpit's side pane): never an agent's.
     (method::TASK_FILES, Access::Person),
     (method::TASK_FILE, Access::Person),

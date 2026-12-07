@@ -548,6 +548,7 @@ impl State {
             orchestration: self.store.orchestration(&task.id)?,
             orchestrator_live: live.map(|l| l.orchestrator),
             spawn_pending: self.store.pending_proposals(&task.id)?,
+            checkout_moved: false,
             task,
         })
     }
@@ -1452,6 +1453,7 @@ pub(crate) mod testkit {
                     base: None,
                     goal: format!("goal of {branch}"),
                     title: None,
+                    place: Default::default(),
                 })
                 .unwrap()
         }
@@ -1479,6 +1481,7 @@ mod tests {
             base: None,
             goal: "go".into(),
             title: None,
+            place: Default::default(),
         })
     }
 
@@ -1695,6 +1698,7 @@ mod tests {
             base: None,
             goal: "  ".into(),
             title: None,
+            place: Default::default(),
         };
         assert!(matches!(k.hub.create_task(bad), Err(HubError::Invalid(_))));
         let missing = CreateTask {
@@ -1706,6 +1710,7 @@ mod tests {
             base: None,
             goal: "g".into(),
             title: None,
+            place: Default::default(),
         };
         assert!(matches!(k.hub.create_task(missing), Err(HubError::Invalid(_))));
     }
@@ -1984,6 +1989,7 @@ mod workspace_tests {
             base: base.map(String::from),
             goal: "change web-shop and api-gateway".into(),
             title: None,
+            place: Default::default(),
         })
     }
 
@@ -2135,6 +2141,7 @@ mod workspace_tests {
             base: None,
             goal: "g".into(),
             title: None,
+            place: Default::default(),
         };
         assert_eq!(RpcError::from(k.hub.create_task(p.clone()).unwrap_err()).code, code::INVALID_PARAMS);
         p.repo = g.join("docs/README.md").to_string_lossy().into_owned();

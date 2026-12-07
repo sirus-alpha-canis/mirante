@@ -87,7 +87,8 @@ The cockpit preselects in place when the checkout looks like work in progress.
   - `in_place_refuses_subfolder_bare_detached_home_and_mirante_paths`
   - `in_place_refuses_symlinked_path_into_root`
   - *As built:* `in_place_checkout(path, root, home) -> Result<InPlaceCheckout {path, branch, head}, String>` does the checks and returns what the hub stores; `in_place_problem` is its `.err()`. Paths under `~/.mirante` or the root are refused before any git runs there.
-- [ ] A3 ipc `CreateTask.place`, `TaskDiffParams.scope`, `TaskView.checkout_moved`, and `repo.state` → `{branch, default_branch, detached, changed, untracked, in_place_task}`. `access.rs` (`repo.state` = Person); the classification test still passes.
+- [x] A3 ipc `CreateTask.place`, `TaskDiffParams.scope`, `TaskView.checkout_moved`, and `repo.state` → `{branch, default_branch, detached, changed, untracked, in_place_task}`. `access.rs` (`repo.state` = Person); the classification test still passes.
+  - *As built:* `Place` (`worktree` | `in_place`, omitted on the wire when `worktree`), `DiffScope` (`uncommitted` | `since_start`), `TaskDiffParams`, `RepoStateParams`/`RepoState`, `method::REPO_STATE`. `checkout_moved` is always false until A6; `repo.state` is dispatched from A4 and `task.diff` takes `TaskDiffParams` from A5. Test: `placement_fields_are_additive_on_the_wire`.
 - [ ] A4 `hub/mod.rs`: in-place create, `task_dir`, no-op checkouts, discard refused. Tests:
   - `in_place_task_runs_in_the_checkout`
   - `archive_in_place_keeps_folder_branch_and_changes`

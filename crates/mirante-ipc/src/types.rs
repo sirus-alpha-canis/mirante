@@ -14,7 +14,8 @@ pub mod method {
     pub const TASK_ARCHIVE: &str = "task.archive";
     /// A task's audit trail, oldest first ([`super::TaskEventsParams`]).
     pub const TASK_EVENTS: &str = "task.events";
-    /// The task branch's changes against its base ([`super::TaskDiff`]).
+    /// The task branch's changes against its base ([`super::TaskDiffParams`] →
+    /// [`super::TaskDiff`]).
     pub const TASK_DIFF: &str = "task.diff";
     pub const SESSION_START: &str = "session.start";
     pub const SESSION_RESUME: &str = "session.resume";
@@ -51,6 +52,9 @@ pub mod method {
     /// A repository's files whose path matches a query, for attaching them to a goal
     /// ([`super::RepoFiles`] → `Vec<String>`, relative paths). A person only.
     pub const REPO_FILES: &str = "repo.files";
+    /// A checkout's state, for choosing where a new task runs ([`super::RepoStateParams`]
+    /// → [`super::RepoState`]). A person only.
+    pub const REPO_STATE: &str = "repo.state";
     /// A task's worktree files (tracked and untracked, not ignored) whose path matches a
     /// query, for the cockpit's quick-open ([`super::TaskFiles`] → `Vec<String>`, relative
     /// to where the agent runs). A person only.
@@ -325,6 +329,10 @@ pub struct TaskView {
     /// Child tasks its agent proposed that wait for the person's decision.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub spawn_pending: usize,
+    /// In place: the checkout is no longer on the task's branch (someone switched it).
+    /// Auto-resume is refused until it is back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub checkout_moved: bool,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -680,6 +688,76 @@ pub struct CreateTask {
     /// daemon (`<group branch>--<n>-<slug>`) and the task starts from the repo's `HEAD`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub group: Option<String>,
+    /// Where the task runs (default: a new worktree). `in_place`: in the checkout `repo`
+    /// itself, on its current branch with its uncommitted changes; `branch` and `base`
+    /// must then be empty, and `repos`, `group` and trust are refused.
+    #[serde(default, skip_serializing_if = "Place::is_worktree")]
+    pub place: Place,
+}
+
+/// Where a new task runs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Place {
+    /// A new worktree, on a new (or existing) branch from `base`.
+    #[default]
+    Worktree,
+    /// The person's own checkout, as it is.
+    InPlace,
+}
+
+impl Place {
+    pub fn is_worktree(&self) -> bool {
+        *self == Place::Worktree
+    }
+}
+
+/// `repo.state` parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoStateParams {
+    pub repo: String,
+}
+
+/// `repo.state` result: what the cockpit needs to suggest where a new task runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoState {
+    /// The current branch; `None` on a detached HEAD.
+    #[serde(default)]
+    pub branch: Option<String>,
+    /// `origin`'s default branch, else `main` or `master` when one exists locally.
+    #[serde(default)]
+    pub default_branch: Option<String>,
+    #[serde(default)]
+    pub detached: bool,
+    /// Tracked files with changes (staged or not).
+    #[serde(default)]
+    pub changed: usize,
+    #[serde(default)]
+    pub untracked: usize,
+    /// The open in-place task that holds this checkout (its id), if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_place_task: Option<String>,
+}
+
+/// What a `task.diff` compares.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffScope {
+    /// A worktree task: its branch against its base. In place: the working tree against
+    /// HEAD, untracked files included.
+    #[default]
+    Uncommitted,
+    /// In place: the working tree against the snapshot taken when the task's session
+    /// started, so what was already there stays out.
+    SinceStart,
+}
+
+/// `task.diff` parameters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskDiffParams {
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<DiffScope>,
 }
 
 /// Who summarizes a thread on demand.
@@ -1541,6 +1619,7 @@ mod tests {
             orchestration: false,
             orchestrator_live: None,
             spawn_pending: 0,
+            checkout_moved: false,
         };
         let j = serde_json::to_value(&v).unwrap();
         assert!(j.get("repos").is_none() && j.get("workspace_path").is_none(), "single-repo: as before");
@@ -1549,6 +1628,31 @@ mod tests {
         assert_eq!(j["boot"], "ready");
         assert_eq!(j["permission_mode"], "auto");
         assert_eq!(serde_json::from_value::<TaskView>(j).unwrap(), v);
+    }
+
+    #[test]
+    fn placement_fields_are_additive_on_the_wire() {
+        let old: CreateTask = serde_json::from_value(json!({
+            "repo": "/src/web-shop", "agent": "claude", "branch": "feat/checkout", "goal": "g"
+        }))
+        .unwrap();
+        assert_eq!(old.place, Place::Worktree);
+        assert!(serde_json::to_value(&old).unwrap().get("place").is_none());
+        let here: CreateTask = serde_json::from_value(json!({
+            "repo": "/src/web-shop", "agent": "codex", "branch": "", "goal": "g", "place": "in_place"
+        }))
+        .unwrap();
+        assert_eq!(here.place, Place::InPlace);
+        let d: TaskDiffParams = serde_json::from_value(json!({"task": "t"})).unwrap();
+        assert_eq!(d, TaskDiffParams { task: "t".into(), scope: None });
+        let d: TaskDiffParams = serde_json::from_value(json!({"task": "t", "scope": "since_start"})).unwrap();
+        assert_eq!(d.scope, Some(DiffScope::SinceStart));
+        assert!(serde_json::from_value::<TaskDiffParams>(json!({"task": "t", "scope": "all"})).is_err());
+        let s = RepoState { branch: Some("feature/checkout".into()), changed: 380, ..Default::default() };
+        let j = serde_json::to_value(&s).unwrap();
+        assert_eq!(j["changed"], 380);
+        assert!(j.get("in_place_task").is_none());
+        assert_eq!(serde_json::from_value::<RepoState>(j).unwrap(), s);
     }
 
     #[test]

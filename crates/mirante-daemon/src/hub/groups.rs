@@ -285,6 +285,7 @@ impl Hub {
                 goal: text.clone(),
                 title: Some(title.clone()),
                 group: None,
+                place: Default::default(),
             };
             match self.create_in(&dna::Caller::Person, p, super::Placement::Group(member.clone())) {
                 Err(e) if branch_taken(&e) && n < MAX_RENAMES => branch = format!("{base}-{n}"),
@@ -330,6 +331,7 @@ mod tests {
             base: None,
             goal: goal.into(),
             title: None,
+            place: Default::default(),
         })
     }
 
@@ -407,6 +409,7 @@ mod tests {
                     base: None,
                     goal: "fix login".into(),
                     title: None,
+                    place: Default::default(),
                 })
                 .unwrap()
         };
@@ -468,6 +471,7 @@ mod tests {
                 base: None,
                 goal: "x".into(),
                 title: None,
+                place: Default::default(),
             })
             .unwrap_err();
         assert_eq!(RpcError::from(e).code, code::NOT_FOUND);
@@ -545,6 +549,7 @@ mod tests {
                 base: None,
                 goal: "x".into(),
                 title: None,
+                place: Default::default(),
             })
             .unwrap();
         let ws = std::path::PathBuf::from(b.task.workspace_path.clone().unwrap());
@@ -578,6 +583,7 @@ mod tests {
                         goal: "review".into(),
                         title: None,
                         group: None,
+                        place: Default::default(),
                     },
                     link: Some(mirante_core::threads::ThreadLink {
                         kind: mirante_core::threads::LinkKind::Pr,

@@ -1679,6 +1679,7 @@ pub(crate) mod tests {
                 base: None,
                 goal: "g".into(),
                 title: None,
+                place: Default::default(),
             })
             .unwrap()
             .task;

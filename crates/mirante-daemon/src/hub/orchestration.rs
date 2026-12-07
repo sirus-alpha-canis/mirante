@@ -220,6 +220,7 @@ impl Hub {
             goal: goal.clone(),
             title: Some(title.clone()),
             group: None,
+            place: Default::default(),
         };
         let mut n = made + 1;
         let child = loop {
@@ -353,6 +354,7 @@ pub(crate) mod tests {
                         goal: "review".into(),
                         title: None,
                         group: None,
+                        place: Default::default(),
                     },
                     link: Some(ThreadLink {
                         kind: LinkKind::Pr,
