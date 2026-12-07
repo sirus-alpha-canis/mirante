@@ -1,7 +1,7 @@
 import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import type { TaskDiff } from "../lib/protocol";
+import { RpcCode, type TaskDiff } from "../lib/protocol";
 import { EnvContext } from "../env";
 import { makeEnv, renderWith, rpcError } from "../test/env";
 import { snapshot, task } from "../test/fixtures";
@@ -142,6 +142,21 @@ describe("DiffTab in place", () => {
     expect(h.calls.filter(([m]) => m === "task.diff").at(-1)).toEqual(["task.diff", { task: "a", scope: "since_start" }]);
     expect(screen.getByText("task start")).toBeInTheDocument();
     expect(screen.queryByText("()")).toBeNull();
+  });
+
+  it("a task whose start snapshot failed says why under Since task start; Uncommitted still works", async () => {
+    const why = "the checkout could not be snapshotted when task feat/a's first session started (git took too long)";
+    const h = makeEnv({
+      "task.diff": (p: Record<string, unknown>) =>
+        p.scope === "since_start" ? rpcError(RpcCode.CONFLICT, why) : { ...diff, base: "HEAD" },
+    });
+    h.load([task("a", { placement: "in_place" })]);
+    renderWith(h.env, <DiffTab taskId="a" version={1} />);
+    expect(await screen.findByText("src/a.ts")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Since task start" }));
+    expect(await screen.findByText(new RegExp(`Diff unavailable: .*${why.replace(/[()]/g, "\\$&")}`))).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Uncommitted" }));
+    expect(await screen.findByText("src/a.ts")).toBeInTheDocument();
   });
 
   it("a worktree task has no scope toggle and sends no scope", async () => {

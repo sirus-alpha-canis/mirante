@@ -97,6 +97,8 @@ export interface RepoState {
   untracked: number;
   /** The open in-place task that holds this checkout (its id). */
   in_place_task?: string | null;
+  /** The checkout has `.mirante/` (repo memory): a Codex task in place can write it unreviewed. */
+  mirante_memory?: boolean;
 }
 
 /** The `checkout_moved` event's payload: `to` is null on a detached HEAD; `moved` false

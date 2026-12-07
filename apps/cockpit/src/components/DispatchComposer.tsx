@@ -449,14 +449,19 @@ export function DispatchComposer(props: {
   const repoState = targetRepo && stateOf?.repo === targetRepo ? stateOf.state : null;
   const holderId = repoState?.in_place_task ?? null;
   const holder = useSelect(useCallback((s: State) => (holderId ? (s.tasks[holderId]?.title ?? null) : null), [holderId]));
-  const [placeChoice, setPlaceChoice] = useState<{ repo: string; place?: Place; base?: string } | null>(null);
-  const choice = placeChoice && placeChoice.repo === targetRepo ? placeChoice : null;
+  // The person's picks, per repo: they stick when the target moves away and back.
+  const [placeChoices, setPlaceChoices] = useState<Record<string, { place?: Place; base?: string }>>({});
+  const choice = targetRepo ? (placeChoices[targetRepo] ?? null) : null;
   const suggestion = suggestPlace(repoState, { group: !!targetGroup, fanout: !!fanAgents, named: !!lineBranch, holder });
-  const place: Place = suggestion.locked ? "worktree" : (choice?.place ?? suggestion.place);
+  // Always a new worktree until the person picks: the suggestion arrives after a debounce
+  // and only highlights "Work in place" (it never flips the choice under a pending Enter).
+  const place: Place = suggestion.locked ? "worktree" : (choice?.place ?? "worktree");
   const bases = baseChoices(repoState);
   const base = choice?.base && bases.includes(choice.base) ? choice.base : bases[0];
   const choose = (next: { place?: Place; base?: string }) =>
-    targetRepo && setPlaceChoice((c) => ({ ...(c && c.repo === targetRepo ? c : {}), repo: targetRepo, ...next }));
+    targetRepo && setPlaceChoices((c) => ({ ...c, [targetRepo]: { ...c[targetRepo], ...next } }));
+  // Codex has no deny rule for the checkout's repo memory: say so before sending.
+  const memoryWarning = place === "in_place" && agent === "codex" && !!repoState?.mirante_memory;
   /** A single-repo target as `task.create` gets it: in place (no branch, no base), or a new
    * worktree from the base picked here (sent by name; an explicit pick always, the default
    * only with an auto-named branch, so an edited branch that exists is still checked out). */
@@ -945,7 +950,9 @@ export function DispatchComposer(props: {
           base={base}
           bases={bases}
           reason={suggestion.reason}
+          suggested={suggestion.place === "in_place" && !suggestion.locked}
           locked={suggestion.locked}
+          warning={memoryWarning ? t("place.codexMemory") : null}
           onPlace={(p) => choose({ place: p })}
           onBase={(b) => choose({ base: b })}
         />
@@ -975,14 +982,17 @@ export function DispatchComposer(props: {
 /** How long the target repo must stay put before its state is fetched. */
 const STATE_DEBOUNCE_MS = 150;
 
-/** "Where": a new worktree from [base ▾], or work in place, with why one is suggested (or
- * why in place is not offered). */
+/** "Where": a new worktree from [base ▾], or work in place, with why in place is suggested
+ * (highlighted, never picked for the person) or why it is not offered, and a warning about
+ * the choice when there is one. */
 function PlaceChip(props: {
   place: Place;
   base: string;
   bases: string[];
   reason: string | null;
+  suggested: boolean;
   locked: string | null;
+  warning: string | null;
   onPlace(p: Place): void;
   onBase(b: string): void;
 }) {
@@ -1010,7 +1020,7 @@ function PlaceChip(props: {
         )}
         <button
           type="button"
-          className="token"
+          className={`token${props.suggested ? " suggested" : ""}`}
           aria-pressed={props.place === "in_place"}
           disabled={!!props.locked}
           aria-describedby={note ? noteId : undefined}
@@ -1023,6 +1033,11 @@ function PlaceChip(props: {
       {note && (
         <span id={noteId} className="place-note">
           {note}
+        </span>
+      )}
+      {props.warning && (
+        <span className="place-note warn" role="status">
+          {props.warning}
         </span>
       )}
     </div>

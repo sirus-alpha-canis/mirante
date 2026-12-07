@@ -1333,26 +1333,80 @@ describe("where a dispatched task runs", () => {
   const wip = { branch: "feature/checkout", default_branch: "main", detached: false, changed: 380, untracked: 12 };
   const where = () => screen.getByRole("group", { name: "Where" });
 
-  it("a checkout with work in progress suggests working in place, says why, and sends place without a branch", async () => {
+  it("a checkout with work in progress highlights working in place, says why, and stays a new worktree until picked", async () => {
     const h = setup({ "repo.state": wip, "task.create": task("new"), "session.start": { boot: "booting" } });
     await userEvent.type(screen.getByLabelText("Goal"), "keep going");
-    await waitFor(() => expect(within(where()).getByRole("button", { name: "Work in place" })).toHaveAttribute("aria-pressed", "true"));
+    const inPlace = () => within(where()).getByRole("button", { name: "Work in place" });
+    await waitFor(() => expect(inPlace()).toHaveAccessibleDescription("Suggested: on feature/checkout with 392 uncommitted files"));
     expect(where()).toHaveTextContent("Suggested: on feature/checkout with 392 uncommitted files");
-    expect(within(where()).getByRole("button", { name: "Work in place" })).toHaveAccessibleDescription(
-      "Suggested: on feature/checkout with 392 uncommitted files",
-    );
+    expect(inPlace()).toHaveClass("suggested");
+    // The suggestion never flips the choice: New worktree stays until the person picks.
+    expect(inPlace()).toHaveAttribute("aria-pressed", "false");
+    expect(within(where()).getByRole("button", { name: "New worktree" })).toHaveAttribute("aria-pressed", "true");
+    expect(h.calls).toContainEqual(["repo.state", { repo: "/repos/shop" }]);
+    await userEvent.click(inPlace());
+    expect(inPlace()).toHaveAttribute("aria-pressed", "true");
     // The branch shown is the checkout's own; no auto-named branch.
     expect(screen.queryByText("mirante/keep-going")).toBeNull();
-    expect(h.calls).toContainEqual(["repo.state", { repo: "/repos/shop" }]);
+    await userEvent.click(screen.getByLabelText("Goal"));
     await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
     await waitFor(() => expect(sent(h)[0]?.[1]).toEqual({ repo: "/repos/shop", agent: "claude", branch: "", goal: "keep going", place: "in_place" }));
+  });
+
+  it("Enter right as the checkout's state arrives still sends a new worktree", async () => {
+    let release: (v: unknown) => void = () => {};
+    const slow = new Promise((r) => (release = r));
+    const h = setup({ "repo.state": () => slow, "task.create": task("new"), "session.start": { boot: "booting" } });
+    await userEvent.type(screen.getByLabelText("Goal"), "keep going");
+    await waitFor(() => expect(h.calls.some(([m]) => m === "repo.state")).toBe(true));
+    await act(async () => release(wip));
+    await userEvent.keyboard("{Meta>}{Enter}{/Meta}");
+    await waitFor(() => expect(sent(h)[0]?.[1]).toMatchObject({ repo: "/repos/shop", branch: "mirante/keep-going" }));
+    expect(sent(h)[0]?.[1]).not.toHaveProperty("place");
+  });
+
+  it("the person's pick sticks for that repo across a switch to another and back", async () => {
+    const h = makeEnv({ "repo.state": (p: Record<string, unknown>) => (p.repo === "/repos/shop" ? wip : { ...wip, branch: "main", changed: 0, untracked: 0 }) });
+    h.load([]);
+    h.env.storage.setItem(REPOS_KEY, JSON.stringify(["/repos/shop", "/repos/api"]));
+    renderWith(h.env, <Harness env={h.env} registry={["/repos/shop", "/repos/api"]} />);
+    await userEvent.type(screen.getByLabelText("Goal"), "x");
+    const inPlace = () => within(where()).getByRole("button", { name: "Work in place" });
+    await waitFor(() => expect(inPlace()).toHaveClass("suggested"));
+    await userEvent.click(inPlace());
+    const pick = async (name: RegExp) => {
+      await userEvent.click(repoChip());
+      await userEvent.click(within(screen.getByRole("listbox", { name: "Projects" })).getByRole("option", { name }));
+    };
+    await pick(/api/);
+    await waitFor(() => expect(h.calls.some(([m, p]) => m === "repo.state" && p.repo === "/repos/api")).toBe(true));
+    await waitFor(() => expect(within(where()).getByRole("button", { name: "New worktree" })).toHaveAttribute("aria-pressed", "true"));
+    await userEvent.click(within(where()).getByRole("button", { name: "New worktree" }));
+    await pick(/shop/);
+    await waitFor(() => expect(inPlace()).toHaveAttribute("aria-pressed", "true"));
+  });
+
+  it("a Codex task in place on a checkout with repo memory is warned about before sending", async () => {
+    setup({ "repo.state": { ...wip, mirante_memory: true } });
+    await userEvent.type(screen.getByLabelText("Goal"), "@codex keep going");
+    const inPlace = () => within(where()).getByRole("button", { name: "Work in place" });
+    await waitFor(() => expect(inPlace()).toHaveClass("suggested"));
+    expect(where()).not.toHaveTextContent(".mirante/");
+    await userEvent.click(inPlace());
+    expect(within(where()).getByRole("status")).toHaveTextContent(
+      "Codex can write this checkout's .mirante/ memory without asking: notes it writes there show as unreviewed.",
+    );
+    // Claude in place has a deny rule there: no warning.
+    await userEvent.clear(screen.getByLabelText("Goal"));
+    await userEvent.type(screen.getByLabelText("Goal"), "@claude keep going");
+    expect(where()).not.toHaveTextContent(".mirante/");
   });
 
   it("a new worktree starts from the base picked: the current branch by name, or the default", async () => {
     const h = setup({ "repo.state": wip, "task.create": task("new"), "session.start": { boot: "booting" } });
     await userEvent.type(screen.getByLabelText("Goal"), "try a fix");
-    await waitFor(() => expect(within(where()).getByRole("button", { name: "Work in place" })).toHaveAttribute("aria-pressed", "true"));
-    await userEvent.click(within(where()).getByRole("button", { name: "New worktree" }));
+    await waitFor(() => expect(within(where()).getByRole("button", { name: "Work in place" })).toHaveClass("suggested"));
+    expect(within(where()).getByRole("button", { name: "New worktree" })).toHaveAttribute("aria-pressed", "true");
     const base = within(where()).getByRole("combobox", { name: "Base branch" });
     expect(within(base).getAllByRole("option").map((o) => o.textContent)).toEqual(["feature/checkout", "main"]);
     expect(base).toHaveValue("feature/checkout");

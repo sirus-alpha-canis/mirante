@@ -430,7 +430,8 @@ export interface PlaceSuggestion {
 
 /** In place when the checkout looks like work in progress: on a branch other than its
  * default, or with uncommitted (changed or untracked) files. `holder`: the title of the task
- * named by `in_place_task`, when known. */
+ * named by `in_place_task`, when known. The composer only highlights a suggested in place
+ * (with its reason); the default stays a new worktree until the person picks. */
 export function suggestPlace(
   state: RepoState | null,
   opts: { group?: boolean; fanout?: boolean; named?: boolean; holder?: string | null } = {},
